@@ -28,13 +28,11 @@ class _LogRowStyles {
       ),
       dimStyle70 = _monoStyle.copyWith(
         color: palette.dim.withValues(alpha: 0.7),
-      ),
-      hoveredBg = palette.selectedBg.withValues(alpha: 0.4);
+      );
 
   final AppPalette palette;
   final TextStyle dimStyle85;
   final TextStyle dimStyle70;
-  final Color hoveredBg;
 
   /// Returns level-specific styles, cached by level letter.
   _LevelStyles levelStyles(String level) {
@@ -98,9 +96,7 @@ _LogRowStyles _stylesFor(AppPalette palette) =>
 
 /// Single log entry row in the log table.
 ///
-/// Stateless – hover state is lifted to the parent [LogTableView] via
-/// [hoveredSeq] / [onHover] so that a hover change only rebuilds the
-/// affected rows through a [ValueListenableBuilder], not the entire list.
+/// Stateless row for a single log entry.
 class LogRow extends StatelessWidget {
   const LogRow({
     super.key,
@@ -112,8 +108,6 @@ class LogRow extends StatelessWidget {
     required this.onFilterPackage,
     this.appPid,
     this.packageFilter,
-    this.hoveredSeq,
-    this.onHover,
     this.compact = false,
   });
 
@@ -127,11 +121,6 @@ class LogRow extends StatelessWidget {
   final String? packageFilter;
   final bool compact;
 
-  /// The sequence number of the currently hovered row (or `null`).
-  final int? hoveredSeq;
-
-  /// Called with [entry.seq] on mouse-enter, `null` on mouse-exit.
-  final ValueChanged<int?>? onHover;
 
   // ---------------------------------------------------------------------------
   // Context menu
@@ -249,7 +238,6 @@ class LogRow extends StatelessWidget {
     final styles = _stylesFor(palette);
     final ls = styles.levelStyles(entry.level);
 
-    final hovered = hoveredSeq == entry.seq;
 
     final appPkg =
         entry.pkg ??
@@ -269,14 +257,7 @@ class LogRow extends StatelessWidget {
             onFilterTag: onFilterTag,
             onFilterPackage: onFilterPackage,
           ),
-      child: MouseRegion(
-        onEnter: (_) => onHover?.call(entry.seq),
-        onExit: (_) => onHover?.call(null),
-        // ColoredBox is cheaper than Container — it skips Container's layout
-        // overhead and goes straight to painting.
-        child: ColoredBox(
-          color: hovered ? styles.hoveredBg : Colors.transparent,
-          child: Padding(
+      child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.7),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -311,23 +292,12 @@ class LogRow extends StatelessWidget {
                 if (columns.showPackage) ...[
                   SizedBox(
                     width: compact ? 88 : 140,
-                    child:
-                        hovered
-                            ? Tooltip(
-                              message: appPkg,
-                              child: Text(
-                                appPkg,
-                                style: styles.dimStyle85,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            )
-                            : Text(
-                              appPkg,
-                              style: styles.dimStyle85,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                    child: Text(
+                      appPkg,
+                      style: styles.dimStyle85,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -370,26 +340,8 @@ class LogRow extends StatelessWidget {
                     overflow: wrap ? null : TextOverflow.ellipsis,
                   ),
                 ),
-                // Copy button — only mounted on the single hovered row so normal
-                // visible rows avoid Tooltip + IconButton allocation overhead.
-                if (hovered)
-                  Tooltip(
-                    message: 'Copy line',
-                    child: InkWell(
-                      onTap: () => onCopy(entry),
-                      borderRadius: BorderRadius.circular(3),
-                      child: Padding(
-                        padding: const EdgeInsets.all(3),
-                        child: Icon(Icons.copy, size: 12, color: palette.dim),
-                      ),
-                    ),
-                  )
-                else
-                  const SizedBox(width: 18, height: 18),
               ],
             ),
-          ),
-        ),
       ),
     );
   }

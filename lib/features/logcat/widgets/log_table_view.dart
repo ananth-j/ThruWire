@@ -17,9 +17,6 @@ import 'log_row.dart';
 /// parent widget tree when only new rows arrive (incremental batch updates).
 /// When [entriesNotifier] is non-null it takes precedence over [entries].
 ///
-/// The hover [ValueNotifier] is kept in this [State] so only the two rows
-/// whose hover-state changes get rebuilt — not the entire list.
-///
 /// Each [LogRow] is wrapped in a [RepaintBoundary] so that painting one row
 /// does not propagate dirty regions to its neighbours.
 class LogTableView extends StatefulWidget {
@@ -71,18 +68,6 @@ class LogTableView extends StatefulWidget {
 }
 
 class _LogTableViewState extends State<LogTableView> {
-  /// Tracks which row is currently hovered by its sequence number.
-  ///
-  /// Stored here — not in [LogRow] — so that only the two affected rows
-  /// rebuild on enter/exit, while the rest of the list stays untouched.
-  final ValueNotifier<int?> _hoveredSeq = ValueNotifier<int?>(null);
-
-  @override
-  void dispose() {
-    _hoveredSeq.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -343,8 +328,7 @@ class _LogTableViewState extends State<LogTableView> {
         controller: widget.scrollController,
         thumbVisibility: true,
         interactive: true,
-        child: _HoverIsolatedList(
-          hoveredSeq: _hoveredSeq,
+        child: _LogList(
           entries: entries,
           scrollController: widget.scrollController,
           wrap: widget.wrap,
@@ -352,7 +336,6 @@ class _LogTableViewState extends State<LogTableView> {
           columns: widget.columns,
           appPid: widget.appPid,
           packageFilter: widget.packageFilter,
-          onHover: (seq) => _hoveredSeq.value = seq,
           onCopy: widget.onCopy,
           onFilterTag: widget.onFilterTag,
           onFilterPackage: widget.onFilterPackage,
@@ -361,21 +344,13 @@ class _LogTableViewState extends State<LogTableView> {
     );
   }
 }
-
 // ---------------------------------------------------------------------------
-// Isolated hover + list widget
+// Log list widget
 // ---------------------------------------------------------------------------
 
-/// Owns the per-row hover wiring so that moving the mouse over a row only
-/// rebuilds the two rows whose hover state actually flips — the [LogTableView]
-/// header, the [ListView.builder], the "scroll to end" button, and all
-/// unrelated rows stay completely untouched.
-///
-/// Each row is additionally wrapped in a [RepaintBoundary] so that painting
-/// one highlighted row does not mark its neighbours dirty.
-class _HoverIsolatedList extends StatelessWidget {
-  const _HoverIsolatedList({
-    required this.hoveredSeq,
+/// Builds the lazy log list.
+class _LogList extends StatelessWidget {
+  const _LogList({
     required this.entries,
     required this.scrollController,
     required this.wrap,
@@ -383,13 +358,11 @@ class _HoverIsolatedList extends StatelessWidget {
     required this.columns,
     required this.appPid,
     required this.packageFilter,
-    required this.onHover,
     required this.onCopy,
     required this.onFilterTag,
     required this.onFilterPackage,
   });
 
-  final ValueNotifier<int?> hoveredSeq;
   final List<LogEntry> entries;
   final ScrollController scrollController;
   final bool wrap;
@@ -397,7 +370,6 @@ class _HoverIsolatedList extends StatelessWidget {
   final LogColumnConfig columns;
   final int? appPid;
   final String packageFilter;
-  final ValueChanged<int?> onHover;
   final ValueChanged<LogEntry> onCopy;
   final ValueChanged<String> onFilterTag;
   final ValueChanged<String> onFilterPackage;
@@ -416,104 +388,19 @@ class _HoverIsolatedList extends StatelessWidget {
       itemCount: entries.length,
       itemBuilder: (context, i) {
         final e = entries[i];
-        return _HoverableLogRow(
+        return LogRow(
           key: ValueKey(e.seq),
-          hoveredSeq: hoveredSeq,
           entry: e,
           columns: columns,
           wrap: wrap,
           compact: compact,
           appPid: appPid,
           packageFilter: packageFilter,
-          onHover: onHover,
           onCopy: onCopy,
           onFilterTag: onFilterTag,
           onFilterPackage: onFilterPackage,
         );
       },
-    );
-  }
-}
-
-class _HoverableLogRow extends StatefulWidget {
-  const _HoverableLogRow({
-    super.key,
-    required this.hoveredSeq,
-    required this.entry,
-    required this.columns,
-    required this.wrap,
-    required this.compact,
-    required this.appPid,
-    required this.packageFilter,
-    required this.onHover,
-    required this.onCopy,
-    required this.onFilterTag,
-    required this.onFilterPackage,
-  });
-
-  final ValueListenable<int?> hoveredSeq;
-  final LogEntry entry;
-  final LogColumnConfig columns;
-  final bool wrap;
-  final bool compact;
-  final int? appPid;
-  final String packageFilter;
-  final ValueChanged<int?> onHover;
-  final ValueChanged<LogEntry> onCopy;
-  final ValueChanged<String> onFilterTag;
-  final ValueChanged<String> onFilterPackage;
-
-  @override
-  State<_HoverableLogRow> createState() => _HoverableLogRowState();
-}
-
-class _HoverableLogRowState extends State<_HoverableLogRow> {
-  late bool _isHovered;
-
-  @override
-  void initState() {
-    super.initState();
-    _isHovered = widget.hoveredSeq.value == widget.entry.seq;
-    widget.hoveredSeq.addListener(_onHoverChanged);
-  }
-
-  @override
-  void didUpdateWidget(covariant _HoverableLogRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.hoveredSeq != widget.hoveredSeq) {
-      oldWidget.hoveredSeq.removeListener(_onHoverChanged);
-      widget.hoveredSeq.addListener(_onHoverChanged);
-    }
-    _isHovered = widget.hoveredSeq.value == widget.entry.seq;
-  }
-
-  void _onHoverChanged() {
-    final next = widget.hoveredSeq.value == widget.entry.seq;
-    if (next != _isHovered) {
-      setState(() => _isHovered = next);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.hoveredSeq.removeListener(_onHoverChanged);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return LogRow(
-      entry: widget.entry,
-      columns: widget.columns,
-      wrap: widget.wrap,
-      compact: widget.compact,
-      appPid: widget.appPid,
-      packageFilter: widget.packageFilter,
-      hoveredSeq: _isHovered ? widget.entry.seq : null,
-      onHover: widget.onHover,
-      onCopy: widget.onCopy,
-      onFilterTag: widget.onFilterTag,
-      onFilterPackage: widget.onFilterPackage,
     );
   }
 }
