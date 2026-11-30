@@ -57,7 +57,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   Timer? _reconnect;
-  Timer? _persistTimer;
 
   String _connection = 'connecting';
   String _serverStatus = '';
@@ -75,7 +74,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   LogSplitAxis _splitAxis = LogSplitAxis.none;
   final ValueNotifier<double> splitRatioNotifier = ValueNotifier<double>(0.5);
   int _nextTabCounter = 2;
-  bool _userModifiedTabs = false;
 
   DeviceTabState _getOrCreateDeviceBuffer(String serial) =>
       _deviceController.getOrCreateTab(serial);
@@ -222,45 +220,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       _presets = p;
       notifyListeners();
     });
-    loadLogTabs().then((saved) {
-      if (!_userModifiedTabs && saved.tabs.isNotEmpty) {
-        final oldTabs = List<LogTabState>.of(_tabs);
-        _tabs
-          ..clear()
-          ..addAll(saved.tabs);
-        for (final t in _tabs) {
-          _attachTabListeners(t);
-        }
-        for (final old in oldTabs) {
-          _detachAndDisposeTab(old);
-        }
-        final targetId =
-            saved.activeTabId != null &&
-                    _tabs.any((t) => t.id == saved.activeTabId)
-                ? saved.activeTabId!
-                : _tabs.first.id;
-        _pane0TabId = targetId;
-        _activeTabId = targetId;
-        _focusedPane = 0;
-        _nextTabCounter = _computeNextTabCounter(_tabs);
-        _syncTabLinesFromBuffer(activeTab);
-        _recomputeTab(activeTab);
-      }
-    });
+    unawaited(clearSavedLogTabs());
     _initBridgeAndConnect();
-  }
-
-  static int _computeNextTabCounter(List<LogTabState> tabs) {
-    var maxNum = tabs.length;
-    final re = RegExp(r'(\d+)$');
-    for (final t in tabs) {
-      final m = re.firstMatch(t.id) ?? re.firstMatch(t.title);
-      if (m != null) {
-        final n = int.tryParse(m.group(1)!);
-        if (n != null && n > maxNum) maxNum = n;
-      }
-    }
-    return maxNum + 1;
   }
 
   @override
@@ -673,13 +634,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _persistTabs() {
-    _persistTimer?.cancel();
-    _persistTimer = Timer(const Duration(milliseconds: 350), () {
-      unawaited(saveLogTabs(_tabs, _activeTabId));
-    });
-  }
-
   /// Adds a new log tab and opens it in the currently focused pane.
   String addTab({
     String? deviceSerial,
@@ -687,7 +641,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     bool duplicateCurrent = false,
     String? title,
   }) {
-    _userModifiedTabs = true;
 
     final num = _nextTabCounter++;
     final id = 'tab_$num';
@@ -744,10 +697,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     if (oldIndex < target) target -= 1;
     if (oldIndex == target) return;
 
-    _userModifiedTabs = true;
     final moved = _tabs.removeAt(oldIndex);
     _tabs.insert(target.clamp(0, _tabs.length), moved);
-    _persistTabs();
     notifyListeners();
   }
 
@@ -762,7 +713,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_tabByIdOrNull(tabId) == null) return;
 
-    _userModifiedTabs = true;
 
     if (putInPrimary) {
       final previousPrimary = _pane0TabId;
@@ -789,7 +739,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       _syncTabLinesFromBuffer(secondaryTab!);
     }
     _recomputeVisiblePanes();
-    _persistTabs();
   }
 
   String _findOrCreateSiblingTabId(String excludeTabId) {
@@ -829,7 +778,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     _activeTabId = _pane0TabId;
     _syncTabLinesFromBuffer(activeTab);
     _recomputeTab(activeTab);
-    _persistTabs();
   }
 
   void setSplitRatio(double ratio) {
@@ -871,7 +819,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
     if (_activeTabId == tabId) return;
 
-    _userModifiedTabs = true;
     final prevSerial = activeTabSerial;
     _activeTabId = tabId;
     if (_focusedPane == 1 && isSplit) {
@@ -926,7 +873,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    _persistTabs();
   }
 
   /// Syncs [target] with [devBuf] in O(1) when unchanged, O(delta) when new
@@ -994,7 +940,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     final idx = _tabs.indexWhere((t) => t.id == tabId);
     if (idx < 0) return;
 
-    _userModifiedTabs = true;
 
     if (isSplit) {
       if (_pane1TabId == tabId) {
@@ -1006,7 +951,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         _syncTabLinesFromBuffer(activeTab);
         _recomputeTab(activeTab);
         _detachAndDisposeTab(removed);
-        _persistTabs();
         return;
       }
       if (_pane0TabId == tabId) {
@@ -1019,7 +963,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         _syncTabLinesFromBuffer(activeTab);
         _recomputeTab(activeTab);
         _detachAndDisposeTab(removed);
-        _persistTabs();
         return;
       }
     }
@@ -1030,13 +973,11 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     }
     final removed = _tabs.removeAt(_tabs.indexWhere((t) => t.id == tabId));
     _detachAndDisposeTab(removed);
-    _persistTabs();
     notifyListeners();
   }
 
   void closeOtherTabs(String tabId) {
     if (!_tabs.any((t) => t.id == tabId) || _tabs.length <= 1) return;
-    _userModifiedTabs = true;
     if (isSplit) {
       _pane1TabId = null;
       _splitAxis = LogSplitAxis.none;
@@ -1051,14 +992,12 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     for (final t in toRemove) {
       _detachAndDisposeTab(t);
     }
-    _persistTabs();
     notifyListeners();
   }
 
   void closeTabsToRight(String tabId) {
     final idx = _tabs.indexWhere((t) => t.id == tabId);
     if (idx < 0 || idx >= _tabs.length - 1) return;
-    _userModifiedTabs = true;
     if (activeTabIndex > idx) {
       selectTab(tabId);
     }
@@ -1072,7 +1011,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       _splitAxis = LogSplitAxis.none;
       _focusedPane = 0;
     }
-    _persistTabs();
     notifyListeners();
   }
 
@@ -1087,15 +1025,12 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       _tabs[idx].isCustomTitle = true;
       _tabs[idx].title = trimmed;
     }
-    _userModifiedTabs = true;
-    _persistTabs();
     notifyListeners();
   }
 
   void setTabDeviceForTab(String tabId, String? serial) {
     final tab = _tabByIdOrNull(tabId);
     if (tab == null) return;
-    _userModifiedTabs = true;
     final normalized = (serial == null || serial.isEmpty) ? null : serial;
     tab.deviceSerial = normalized;
     tab.clearedAfterSeq = null;
@@ -1113,7 +1048,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
     _syncTabLinesFromBuffer(tab);
     _recomputeTab(tab);
-    _persistTabs();
   }
 
   void setTabDevice(String? serial) => setTabDeviceForTab(activeTabId, serial);
@@ -1313,7 +1247,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     if (tab == null || tab.noiseMode == mode) return;
     tab.noiseMode = mode;
     _recomputeTab(tab);
-    _persistTabs();
   }
 
   void setNoiseMode(NoiseFilterMode mode) =>
@@ -1339,12 +1272,10 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     _searchDebounces.remove(tabId)?.cancel();
     if (immediate) {
       _recomputeTab(tab);
-      _persistTabs();
     } else {
       _searchDebounces[tabId] = Timer(const Duration(milliseconds: 150), () {
         if (!tab.isDisposed) {
           _recomputeTab(tab);
-          _persistTabs();
         }
       });
     }
@@ -1358,7 +1289,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     if (tab == null) return;
     tab.minLevel = v;
     _recomputeTab(tab);
-    _persistTabs();
   }
 
   void setMinLevel(String v) => setMinLevelForTab(activeTabId, v);
@@ -1368,7 +1298,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     if (tab == null) return;
     tab.useRegex = !tab.useRegex;
     _recomputeTab(tab);
-    _persistTabs();
   }
 
   void toggleRegex() => toggleRegexForTab(activeTabId);
@@ -1394,7 +1323,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     if (tab == null) return;
     tab.wrap = !tab.wrap;
     notifyListeners();
-    _persistTabs();
   }
 
   void toggleWrap() => toggleWrapForTab(activeTabId);
@@ -1408,7 +1336,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       FilterCommand(pkg.isEmpty ? null : pkg, serial: _effectiveSerialFor(tab)),
     );
     _recomputeTab(tab);
-    _persistTabs();
   }
 
   void applyPackage() => applyPackageForTab(activeTabId);
@@ -1427,7 +1354,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     if (tab == null) return;
     tab.search = tag;
     _recomputeTab(tab);
-    _persistTabs();
   }
 
   void setFilterTag(String tag) => setFilterTagForTab(activeTabId, tag);
@@ -1562,7 +1488,6 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
     } catch (_) {}
     _reconnect?.cancel();
-    _persistTimer?.cancel();
     for (final timer in _searchDebounces.values) {
       timer.cancel();
     }

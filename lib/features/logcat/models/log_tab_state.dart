@@ -1,5 +1,4 @@
 import 'dart:collection';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -214,35 +213,11 @@ class LogTabState {
   }
 }
 
-/// Persists open log tabs and the active tab ID.
-Future<void> saveLogTabs(List<LogTabState> tabs, String activeTabId) async {
+/// Clears any previously persisted log tabs from local preferences.
+Future<void> clearSavedLogTabs() async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _kLogTabsKey,
-      jsonEncode(tabs.map((t) => t.toJson()).toList()),
-    );
-    await prefs.setString(_kActiveLogTabKey, activeTabId);
+    await prefs.remove(_kLogTabsKey);
+    await prefs.remove(_kActiveLogTabKey);
   } catch (_) {}
-}
-
-/// Loads persisted log tabs and active tab ID, if any.
-Future<({List<LogTabState> tabs, String? activeTabId})> loadLogTabs() async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_kLogTabsKey);
-    final activeId = prefs.getString(_kActiveLogTabKey);
-    if (raw == null || raw.isEmpty) {
-      return (tabs: <LogTabState>[], activeTabId: activeId);
-    }
-    final decoded = jsonDecode(raw) as List;
-    final tabs =
-        decoded
-            .whereType<Map<String, dynamic>>()
-            .map(LogTabState.fromJson)
-            .toList();
-    return (tabs: tabs, activeTabId: activeId);
-  } catch (_) {
-    return (tabs: <LogTabState>[], activeTabId: null);
-  }
 }

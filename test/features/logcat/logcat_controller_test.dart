@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:thruwire/core/constants.dart';
 import 'package:thruwire/features/devices/models/device_info.dart';
 import 'package:thruwire/features/logcat/logcat_controller.dart';
 import 'package:thruwire/features/logcat/models/log_entry.dart';
+import 'package:thruwire/features/logcat/models/log_tab_state.dart';
 import 'package:thruwire/protocol/messages.dart';
 import 'package:thruwire/src/column_config.dart';
 
@@ -722,6 +724,30 @@ void main() {
       );
       controller.selectTab(tab2Id);
       expect(tab2VisibleUpdates, 0);
+    });
+
+    test('tabs are not persisted across sessions and legacy saved tabs are cleared', () async {
+      SharedPreferences.setMockInitialValues({
+        'ThruWire.log_tabs': '[{"id":"tab_27","title":"Logcat 27"}]',
+        'ThruWire.active_log_tab': 'tab_27',
+      });
+
+      await clearSavedLogTabs();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('ThruWire.log_tabs'), isNull);
+      expect(prefs.getString('ThruWire.active_log_tab'), isNull);
+
+      expect(controller.logTabs.length, 1);
+      expect(controller.logTabs.first.id, 'tab_1');
+      expect(controller.logTabs.first.title, 'Logcat 1');
+
+      final secondId = controller.addTab();
+      expect(secondId, 'tab_2');
+      expect(controller.logTabs.last.title, 'Logcat 2');
+
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(prefs.getString('ThruWire.log_tabs'), isNull);
+      expect(prefs.getString('ThruWire.active_log_tab'), isNull);
     });
   });
 }
