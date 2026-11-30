@@ -100,18 +100,24 @@ class LogTabState {
   int hiddenNoiseCount = 0;
   int cachedMinRank = 0;
   LogQuery cachedQuery;
+  bool needsRecompute = false;
 
   bool _isDisposed = false;
   bool get isDisposed => _isDisposed;
 
-  void publishVisibleAndStats() {
+  void publishVisibleAndStats({bool listChanged = true}) {
     if (_isDisposed) return;
-    visibleNotifier.value = UnmodifiableListView<LogEntry>(visible);
-    statsNotifier.value = (
+    if (listChanged) {
+      visibleNotifier.value = UnmodifiableListView<LogEntry>(visible);
+    }
+    final nextStats = (
       total: lines.length,
       visible: visible.length,
       hiddenNoise: hiddenNoiseCount,
     );
+    if (statsNotifier.value != nextStats) {
+      statsNotifier.value = nextStats;
+    }
   }
 
   /// Human-readable tab label: custom title if renamed, otherwise derived

@@ -650,5 +650,78 @@ void main() {
       expect(controller.isSplit, isFalse);
       expect(controller.activeTabId, tab2Id);
     });
+
+    test('skips redundant StatusMessage and empty-match LogBatchMessage rebuilds', () {
+      const status = StatusMessage(
+        status: 'connected',
+        package: 'com.app.one',
+        pid: 101,
+        devices: [DeviceInfo(serial: 'dev-1', model: 'Pixel 8', authorized: true)],
+        activeDevice: 'dev-1',
+        serial: 'dev-1',
+      );
+      controller.handleMessage(status);
+
+      var controllerNotifications = 0;
+      controller.addListener(() => controllerNotifications++);
+
+      // Identical heartbeat status must not rebuild UI
+      controller.handleMessage(status);
+      expect(controllerNotifications, 0);
+
+      // Batch where 0 lines match minLevel 'E' must not fire visibleNotifier
+      controller.setMinLevel('E');
+      var visibleNotifications = 0;
+      controller.visibleNotifier.addListener(() => visibleNotifications++);
+
+      controller.handleMessage(
+        LogBatchMessage([
+          createEntry(1, 'D', 'AppTag', 'Filtered debug line'),
+          createEntry(2, 'I', 'AppTag', 'Filtered info line'),
+        ], serial: 'dev-1'),
+      );
+      expect(visibleNotifications, 0);
+    });
+
+    test('tab switching incrementally syncs delta lines and skips unchanged recomputes', () {
+      controller.handleMessage(
+        const StatusMessage(
+          status: 'connected',
+          devices: [DeviceInfo(serial: 'dev-1', authorized: true)],
+          activeDevice: 'dev-1',
+          serial: 'dev-1',
+        ),
+      );
+      controller.handleMessage(
+        LogBatchMessage([
+          createEntry(1, 'I', 'App', 'Initial line'),
+        ], serial: 'dev-1'),
+      );
+
+      final tab1Id = controller.activeTabId;
+      final tab2Id = controller.addTab(deviceSerial: 'dev-1');
+      expect(controller.visible.length, 1);
+
+      // Append a new line while Tab 1 is inactive
+      controller.handleMessage(
+        LogBatchMessage([
+          createEntry(2, 'I', 'App', 'Delta line'),
+        ], serial: 'dev-1'),
+      );
+      expect(controller.visible.length, 2);
+
+      // Switching back to Tab 1 picks up only the delta line
+      controller.selectTab(tab1Id);
+      expect(controller.visible.length, 2);
+      expect(controller.visible.last.seq, 2);
+
+      // Switching back to Tab 2 when unchanged does not trigger visibleNotifier
+      var tab2VisibleUpdates = 0;
+      controller.logTabs[1].visibleNotifier.addListener(
+        () => tab2VisibleUpdates++,
+      );
+      controller.selectTab(tab2Id);
+      expect(tab2VisibleUpdates, 0);
+    });
   });
 }

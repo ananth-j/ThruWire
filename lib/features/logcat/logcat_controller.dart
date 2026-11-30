@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -53,6 +54,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   Timer? _reconnect;
+  Timer? _persistTimer;
 
   String _connection = 'connecting';
   String _serverStatus = '';
@@ -411,6 +413,13 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
             ..clear()
             ..addAll(lines);
         }
+        final visibleIds = _visiblePaneTabs.map((t) => t.id).toSet();
+        for (final t in _tabs) {
+          if (!visibleIds.contains(t.id) &&
+              (targetSerial == null || _effectiveSerialFor(t) == targetSerial)) {
+            t.needsRecompute = true;
+          }
+        }
         for (final tab in _visiblePaneTabs) {
           _applyHistoryToTab(tab, lines, targetSerial);
         }
@@ -460,6 +469,13 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
           activeTab.pausedBufferSnapshot = null;
         }
 
+        final visibleIds = _visiblePaneTabs.map((t) => t.id).toSet();
+        for (final t in _tabs) {
+          if (!visibleIds.contains(t.id) &&
+              (targetSerial == null || _effectiveSerialFor(t) == targetSerial)) {
+            t.needsRecompute = true;
+          }
+        }
         for (final tab in _visiblePaneTabs) {
           final paneSerial = _effectiveSerialFor(tab);
           if (targetSerial == null ||
@@ -480,10 +496,23 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         :final activeDevice,
         :final serial,
       ):
+        final pidSerial = serial ?? activeDevice ?? _deviceController.activeDevice;
+        final prevCachedPid =
+            pidSerial != null
+                ? _deviceController.tabStates[pidSerial]?.packagePids[package]
+                : null;
+        final unchanged =
+            _serverStatus == status &&
+            _appPid == pid &&
+            _lastStatusPackage == package &&
+            _deviceController.activeDevice == activeDevice &&
+            listEquals(_deviceController.devices, devices) &&
+            (package == null || prevCachedPid == pid);
+        if (unchanged) break;
+
         _serverStatus = status;
         _appPid = pid;
         _lastStatusPackage = package;
-        final pidSerial = serial ?? activeDevice ?? _deviceController.activeDevice;
         if (pidSerial != null) {
           _deviceController.setPackagePid(pidSerial, package, pid);
         }
@@ -587,15 +616,20 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         tab.lines.length,
       );
     }
+    var trimmedVisible = false;
     if (excess > 0) {
+      final beforeLen = tab.visible.length;
       _trimVisibleToBufferStart(tab);
+      trimmedVisible = tab.visible.length != beforeLen;
     }
     if (passing.isNotEmpty) {
       tab.visible.addAll(passing);
     }
 
-    tab.publishVisibleAndStats();
-    if (tab.autoScroll) {
+    tab.publishVisibleAndStats(
+      listChanged: passing.isNotEmpty || trimmedVisible,
+    );
+    if (tab.autoScroll && passing.isNotEmpty) {
       scrollToBottom(tab.id);
     }
   }
@@ -621,7 +655,10 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _persistTabs() {
-    unawaited(saveLogTabs(_tabs, _activeTabId));
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(milliseconds: 350), () {
+      unawaited(saveLogTabs(_tabs, _activeTabId));
+    });
   }
 
   /// Adds a new log tab and opens it in the currently focused pane.
@@ -665,6 +702,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       );
     }
 
+    newTab.needsRecompute = true;
     _attachTabListeners(newTab);
     _tabs.add(newTab);
     selectTab(newTab.id);
@@ -825,10 +863,16 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     final nextSerial = _effectiveSerialFor(target);
+    final devBuf =
+        nextSerial != null ? _getOrCreateDeviceBuffer(nextSerial) : null;
     if (nextSerial != null && nextSerial != _deviceController.activeDevice) {
       _deviceController.setActiveDevice(nextSerial);
-      sendCommand(DeviceCommand(nextSerial));
-    } else if (nextSerial != null && nextSerial != prevSerial) {
+      if (devBuf!.lines.isEmpty) {
+        sendCommand(DeviceCommand(nextSerial));
+      }
+    } else if (nextSerial != null &&
+        nextSerial != prevSerial &&
+        devBuf!.lines.isEmpty) {
       sendCommand(DeviceCommand(nextSerial));
     }
 
@@ -841,22 +885,73 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    _syncTabLinesFromBuffer(target);
-    _recomputeTab(target);
+    var switchedContentChanged = false;
+    if (!target.paused && devBuf != null) {
+      switchedContentChanged = _syncAndFilterTabFast(target, devBuf, nextSerial);
+    }
 
-    if (target.autoScroll) {
-      scrollToBottom(target.id);
-    } else {
-      final offset = target.scrollOffset;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!target.isDisposed && target.scrollController.hasClients) {
-          final max = target.scrollController.position.maxScrollExtent;
-          target.scrollController.jumpTo(offset.clamp(0.0, max));
-        }
-      });
+    if (!switchedContentChanged) {
+      notifyListeners();
+    }
+
+    if (switchedContentChanged) {
+      if (target.autoScroll) {
+        scrollToBottom(target.id);
+      } else {
+        final offset = target.scrollOffset;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!target.isDisposed && target.scrollController.hasClients) {
+            final max = target.scrollController.position.maxScrollExtent;
+            target.scrollController.jumpTo(offset.clamp(0.0, max));
+          }
+        });
+      }
     }
 
     _persistTabs();
+  }
+
+  /// Syncs [target] with [devBuf] in O(1) when unchanged, O(delta) when new
+  /// lines were appended while inactive, or full recompute only when dirty.
+  /// Returns `true` if [target]'s visible rows or buffer changed.
+  bool _syncAndFilterTabFast(
+    LogTabState target,
+    DeviceTabState devBuf,
+    String? serial,
+  ) {
+    final bufLines = devBuf.lines;
+    if (!target.needsRecompute &&
+        target.lines.length == bufLines.length &&
+        (bufLines.isEmpty ||
+            (target.lines.first.seq == bufLines.first.seq &&
+                target.lines.last.seq == bufLines.last.seq))) {
+      return false;
+    }
+
+    if (!target.needsRecompute &&
+        target.lines.isNotEmpty &&
+        bufLines.isNotEmpty &&
+        bufLines.last.seq > target.lines.last.seq) {
+      final lastKnownSeq = target.lines.last.seq;
+      var matchIdx = -1;
+      for (var i = bufLines.length - 1; i >= 0; i--) {
+        if (bufLines[i].seq == lastKnownSeq) {
+          matchIdx = i;
+          break;
+        }
+        if (bufLines[i].seq < lastKnownSeq) break;
+      }
+      if (matchIdx >= 0) {
+        final delta = bufLines.sublist(matchIdx + 1);
+        _applyBatchToTab(target, delta, serial);
+        notifyListeners();
+        return delta.isNotEmpty;
+      }
+    }
+
+    _syncTabLinesFromBuffer(target);
+    _recomputeTab(target);
+    return true;
   }
 
   void selectNextTab() {
@@ -1173,6 +1268,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     tab.hiddenNoiseCount = hidden;
+    tab.needsRecompute = false;
     tab.publishVisibleAndStats();
     if (notifyController) {
       notifyListeners();
@@ -1437,6 +1533,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
     } catch (_) {}
     _reconnect?.cancel();
+    _persistTimer?.cancel();
     for (final timer in _searchDebounces.values) {
       timer.cancel();
     }

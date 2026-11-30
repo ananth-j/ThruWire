@@ -311,15 +311,23 @@ class LogRow extends StatelessWidget {
                 if (columns.showPackage) ...[
                   SizedBox(
                     width: compact ? 88 : 140,
-                    child: Tooltip(
-                      message: appPkg,
-                      child: Text(
-                        appPkg,
-                        style: styles.dimStyle85,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    child:
+                        hovered
+                            ? Tooltip(
+                              message: appPkg,
+                              child: Text(
+                                appPkg,
+                                style: styles.dimStyle85,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )
+                            : Text(
+                              appPkg,
+                              style: styles.dimStyle85,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -362,25 +370,22 @@ class LogRow extends StatelessWidget {
                     overflow: wrap ? null : TextOverflow.ellipsis,
                   ),
                 ),
-                // Copy button — always in the tree to avoid mount/unmount cost;
-                // hidden via Opacity so layout is stable. Only one row is ever
-                // hovered at a time, so the Opacity paint cost is negligible.
-                Opacity(
-                  opacity: hovered ? 1.0 : 0.0,
-                  child: Tooltip(
+                // Copy button — only mounted on the single hovered row so normal
+                // visible rows avoid Tooltip + IconButton allocation overhead.
+                if (hovered)
+                  Tooltip(
                     message: 'Copy line',
-                    child: IconButton(
-                      icon: Icon(Icons.copy, size: 12, color: palette.dim),
-                      onPressed: () => onCopy(entry),
-                      padding: EdgeInsets.zero,
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 18,
-                        minHeight: 18,
+                    child: InkWell(
+                      onTap: () => onCopy(entry),
+                      borderRadius: BorderRadius.circular(3),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(Icons.copy, size: 12, color: palette.dim),
                       ),
                     ),
-                  ),
-                ),
+                  )
+                else
+                  const SizedBox(width: 18, height: 18),
               ],
             ),
           ),

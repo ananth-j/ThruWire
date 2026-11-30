@@ -23,6 +23,11 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
   final GlobalKey _canvasKey = GlobalKey();
   Timer? _embedTimer;
   bool _syncingEmbedBounds = false;
+  String? _lastAttachedSerial;
+  int? _lastX;
+  int? _lastY;
+  int? _lastW;
+  int? _lastH;
 
   @override
   void initState() {
@@ -34,7 +39,10 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
 
   Future<void> _syncScrcpyBounds() async {
     final controller = widget.controller;
-    if (_syncingEmbedBounds || !controller.isScrcpyEmbedded.value) return;
+    if (_syncingEmbedBounds || !controller.isScrcpyEmbedded.value) {
+      _lastAttachedSerial = null;
+      return;
+    }
 
     final box = _canvasKey.currentContext?.findRenderObject() as RenderBox?;
     final serial = controller.activeSerial;
@@ -42,19 +50,39 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
 
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final origin = box.localToGlobal(Offset.zero);
+    final x = (origin.dx * dpr).round();
+    final y = (origin.dy * dpr).round();
+    final w = (box.size.width * dpr).round();
+    final h = (box.size.height * dpr).round();
+
+    if (_lastAttachedSerial == serial &&
+        _lastX == x &&
+        _lastY == y &&
+        _lastW == w &&
+        _lastH == h) {
+      return;
+    }
+
     _syncingEmbedBounds = true;
     try {
       await _embedChannel.invokeMethod<bool>('attach', {
         'title': 'ThruWire mirror - $serial',
-        'x': (origin.dx * dpr).round(),
-        'y': (origin.dy * dpr).round(),
-        'width': (box.size.width * dpr).round(),
-        'height': (box.size.height * dpr).round(),
+        'x': x,
+        'y': y,
+        'width': w,
+        'height': h,
       });
+      _lastAttachedSerial = serial;
+      _lastX = x;
+      _lastY = y;
+      _lastW = w;
+      _lastH = h;
     } on PlatformException catch (error) {
+      _lastAttachedSerial = null;
       controller.errorMessage.value =
           'Could not embed scrcpy: ${error.message}';
     } on MissingPluginException {
+      _lastAttachedSerial = null;
       controller.errorMessage.value =
           'This app build cannot embed the scrcpy window.';
       controller.isScrcpyEmbedded.value = false;

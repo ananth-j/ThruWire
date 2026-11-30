@@ -486,6 +486,9 @@ void main() {
         expect(controller.primaryTab.visible, isEmpty);
         expect(controller.secondaryTab!.visible.length, 2);
         expect(tab1Id != tab2Id, isTrue);
+
+        // Flush debounced tab-persistence timer before test invariant checks.
+        await tester.pump(const Duration(milliseconds: 400));
       },
     );
   });

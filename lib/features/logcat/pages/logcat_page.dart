@@ -248,32 +248,32 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
 
               // Main viewport area: MultiScreenGrid or self-contained LogTabPanes + global Mirror/Device Rail
               Expanded(
-                child: ListenableBuilder(
-                  listenable: _controller,
-                  builder: (context, _) {
-                    if (_controller.viewMode == DeviceViewMode.grid) {
-                      return MultiScreenGrid(
-                        devices: _controller.devices,
-                        captureService: _captureService,
-                        activeSerial: _controller.activeDevice,
-                        onSelectDevice: (serial) {
-                          _controller.selectDeviceTab(serial);
-                          _controller.setViewMode(DeviceViewMode.singleOrTabs);
-                        },
-                        onCloseGrid:
-                            () => _controller.setViewMode(
-                              DeviceViewMode.singleOrTabs,
-                            ),
-                      );
-                    }
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: ListenableBuilder(
+                        listenable: _controller,
+                        builder: (context, _) {
+                          if (_controller.viewMode == DeviceViewMode.grid) {
+                            return MultiScreenGrid(
+                              devices: _controller.devices,
+                              captureService: _captureService,
+                              activeSerial: _controller.activeDevice,
+                              onSelectDevice: (serial) {
+                                _controller.selectDeviceTab(serial);
+                                _controller.setViewMode(
+                                  DeviceViewMode.singleOrTabs,
+                                );
+                              },
+                              onCloseGrid:
+                                  () => _controller.setViewMode(
+                                    DeviceViewMode.singleOrTabs,
+                                  ),
+                            );
+                          }
 
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Individual tab viewport (each tab owns its own filter bar,
-                        // log toolbar, log table, and status counters)
-                        Expanded(
-                          child: _SplitDropArea(
+                          return _SplitDropArea(
                             palette: palette,
                             onDropSplit: (tabId, axis, putInPrimary) {
                               _controller.splitWithTab(
@@ -283,72 +283,72 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
                               );
                             },
                             child: _buildLogViewport(palette),
-                          ),
-                        ),
+                          );
+                        },
+                      ),
+                    ),
 
-                        // Global Screen Mirror split panel (independent of individual log tabs)
-                        ValueListenableBuilder<bool>(
-                          valueListenable: _mirrorController.isOpen,
-                          builder: (context, isOpen, _) {
-                            if (!isOpen) return const SizedBox.shrink();
-                            return Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _ResizableDivider(
-                                  axis: Axis.horizontal,
-                                  palette: palette,
-                                  onDragDelta: (dx) {
-                                    setState(() {
-                                      _mirrorWidth = (_mirrorWidth - dx).clamp(
-                                        240.0,
-                                        640.0,
-                                      );
-                                    });
-                                  },
-                                  onReset: () => setState(() => _mirrorWidth = 340.0),
-                                ),
-                                SizedBox(
-                                  width: _mirrorWidth,
-                                  child: ScreenMirrorView(
-                                    controller: _mirrorController,
-                                    onClose: () => _mirrorController.setOpen(false),
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
+                    // Global Screen Mirror split panel (isolated from logcat controller rebuilds)
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _mirrorController.isOpen,
+                      builder: (context, isOpen, _) {
+                        if (!isOpen) return const SizedBox.shrink();
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _ResizableDivider(
+                              axis: Axis.horizontal,
+                              palette: palette,
+                              onDragDelta: (dx) {
+                                setState(() {
+                                  _mirrorWidth = (_mirrorWidth - dx).clamp(
+                                    240.0,
+                                    640.0,
+                                  );
+                                });
+                              },
+                              onReset: () => setState(() => _mirrorWidth = 340.0),
+                            ),
+                            SizedBox(
+                              width: _mirrorWidth,
+                              child: ScreenMirrorView(
+                                controller: _mirrorController,
+                                onClose: () => _mirrorController.setOpen(false),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
 
-                        // Global Device Actions Rail (Screenshot, Record, Mirror, Theme)
-                        ListenableBuilder(
-                          listenable: Listenable.merge([
-                            _captureService.isRecording,
-                            _captureService.recordingDuration,
-                            _captureService.isTakingScreenshot,
-                            _mirrorController.isOpen,
-                          ]),
-                          builder: (context, _) {
-                            return GlobalDeviceRail(
-                              themeChoice: widget.themeChoice,
-                              onScreenshot: _handleScreenshot,
-                              onToggleRecord: _handleToggleRecord,
-                              onToggleMirror:
-                                  () => _mirrorController.toggleOpen(
-                                    serial: _controller.activeDevice,
-                                  ),
-                              onThemeChoice: widget.onThemeChoice,
-                              isMirrorOpen: _mirrorController.isOpen.value,
-                              isRecording: _captureService.isRecording.value,
-                              recordingDuration:
-                                  _captureService.recordingDuration.value,
-                              isTakingScreenshot:
-                                  _captureService.isTakingScreenshot.value,
-                            );
-                          },
-                        ),
-                      ],
-                    );
-                  },
+                    // Global Device Actions Rail (Screenshot, Record, Mirror, Theme)
+                    ListenableBuilder(
+                      listenable: Listenable.merge([
+                        _captureService.isRecording,
+                        _captureService.recordingDuration,
+                        _captureService.isTakingScreenshot,
+                        _mirrorController.isOpen,
+                      ]),
+                      builder: (context, _) {
+                        return GlobalDeviceRail(
+                          themeChoice: widget.themeChoice,
+                          onScreenshot: _handleScreenshot,
+                          onToggleRecord: _handleToggleRecord,
+                          onToggleMirror:
+                              () => _mirrorController.toggleOpen(
+                                serial: _controller.activeDevice,
+                              ),
+                          onThemeChoice: widget.onThemeChoice,
+                          isMirrorOpen: _mirrorController.isOpen.value,
+                          isRecording: _captureService.isRecording.value,
+                          recordingDuration:
+                              _captureService.recordingDuration.value,
+                          isTakingScreenshot:
+                              _captureService.isTakingScreenshot.value,
+                        );
+                      },
+                    ),
+                  ],
                 ),
               ),
 
@@ -390,7 +390,7 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
   Widget _buildLogViewport(AppPalette palette) {
     if (!_controller.isSplit) {
       return LogTabPane(
-        key: ValueKey('pane_0_${_controller.primaryTab.id}'),
+        key: const ValueKey('pane_0'),
         controller: _controller,
         tab: _controller.primaryTab,
         paneIndex: 0,
@@ -416,7 +416,7 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
         );
 
         final firstPane = LogTabPane(
-          key: ValueKey('pane_0_${_controller.primaryTab.id}'),
+          key: const ValueKey('pane_0'),
           controller: _controller,
           tab: _controller.primaryTab,
           paneIndex: 0,
@@ -427,7 +427,7 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
           onExportTab: _handleExportTab,
         );
         final secondPane = LogTabPane(
-          key: ValueKey('pane_1_${_controller.secondaryTab!.id}'),
+          key: const ValueKey('pane_1'),
           controller: _controller,
           tab: _controller.secondaryTab!,
           paneIndex: 1,

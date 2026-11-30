@@ -396,14 +396,19 @@ class LogcatBridgeServer {
 
   Future<void> _resolveActivePids() async {
     final active = _activeSerial();
-    var updatedActive = false;
+    final activeSession = active != null ? _sessions[active] : null;
+    final prevPid = activeSession?.appPid;
+    final prevStatus = activeSession?.status;
+
     for (final entry in _sessions.entries) {
       if (entry.value.status == 'connected') {
         await entry.value.resolvePid();
-        if (entry.key == active) updatedActive = true;
       }
     }
-    if (updatedActive) {
+
+    if (activeSession != null &&
+        (activeSession.appPid != prevPid ||
+            activeSession.status != prevStatus)) {
       _broadcastStatus();
     }
   }
