@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thruwire/features/devices/device_controller.dart';
@@ -496,67 +495,72 @@ void main() {
   });
 
   group('LogTableView Widget Tests', () {
-    testWidgets('updates hovered row copy icon without rebuilding list', (
-      tester,
-    ) async {
-      setDesktopSize(tester);
+    testWidgets(
+      'renders entries and opens context menu on empty row area secondary tap',
+      (tester) async {
+        setDesktopSize(tester);
 
-      final scrollCtrl = ScrollController();
-      addTearDown(scrollCtrl.dispose);
-      const entries = [
-        LogEntry(
-          seq: 1,
-          time: '10-18 10:00:00.000',
-          pid: 100,
-          tid: 100,
-          level: 'I',
-          tag: 'Tag1',
-          msg: 'Line one',
-        ),
-        LogEntry(
-          seq: 2,
-          time: '10-18 10:00:01.000',
-          pid: 100,
-          tid: 100,
-          level: 'W',
-          tag: 'Tag2',
-          msg: 'Line two',
-        ),
-      ];
-
-      await tester.pumpWidget(
-        wrapWithTheme(
-          LogTableView(
-            entries: entries,
-            totalLinesCount: entries.length,
-            columns: LogColumnConfig.standard,
-            wrap: false,
-            autoScroll: true,
-            scrollController: scrollCtrl,
-            appPid: null,
-            packageFilter: '',
-            onCopy: (_) {},
-            onFilterTag: (_) {},
-            onFilterPackage: (_) {},
-            onScrollToEnd: () {},
-            onUpdateColumns: (_) {},
+        final scrollCtrl = ScrollController();
+        addTearDown(scrollCtrl.dispose);
+        LogEntry? copiedEntry;
+        const entries = [
+          LogEntry(
+            seq: 1,
+            time: '10-18 10:00:00.000',
+            pid: 100,
+            tid: 100,
+            level: 'I',
+            tag: 'Tag1',
+            msg: 'Line one',
           ),
-        ),
-      );
+          LogEntry(
+            seq: 2,
+            time: '10-18 10:00:01.000',
+            pid: 100,
+            tid: 100,
+            level: 'W',
+            tag: 'Tag2',
+            msg: 'Line two',
+          ),
+        ];
 
-      expect(find.byIcon(Icons.copy), findsNothing);
+        await tester.pumpWidget(
+          wrapWithTheme(
+            LogTableView(
+              entries: entries,
+              totalLinesCount: entries.length,
+              columns: LogColumnConfig.standard,
+              wrap: false,
+              autoScroll: true,
+              scrollController: scrollCtrl,
+              appPid: null,
+              packageFilter: '',
+              onCopy: (e) => copiedEntry = e,
+              onFilterTag: (_) {},
+              onFilterPackage: (_) {},
+              onScrollToEnd: () {},
+              onUpdateColumns: (_) {},
+            ),
+          ),
+        );
 
-      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await gesture.addPointer(location: Offset.zero);
-      addTearDown(gesture.removePointer);
+        expect(find.text('Line one'), findsOneWidget);
+        expect(find.text('Line two'), findsOneWidget);
+        expect(find.byIcon(Icons.copy), findsNothing);
 
-      await gesture.moveTo(tester.getCenter(find.text('Line one')));
-      await tester.pump();
-      expect(find.byIcon(Icons.copy), findsOneWidget);
+        // Right-click on the empty space to the right of short message text
+        final firstRowRect = tester.getRect(find.byType(LogRow).first);
+        await tester.tapAt(
+          Offset(firstRowRect.right - 40, firstRowRect.center.dy),
+          buttons: 2,
+        );
+        await tester.pumpAndSettle();
 
-      await gesture.moveTo(tester.getCenter(find.text('Line two')));
-      await tester.pump();
-      expect(find.byIcon(Icons.copy), findsOneWidget);
-    });
+        expect(find.text('Copy full line'), findsOneWidget);
+        await tester.tap(find.text('Copy full line'));
+        await tester.pumpAndSettle();
+        expect(copiedEntry?.seq, 1);
+      },
+    );
   });
 }

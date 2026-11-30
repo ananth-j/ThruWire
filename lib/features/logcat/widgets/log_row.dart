@@ -248,6 +248,7 @@ class LogRow extends StatelessWidget {
             : (entry.pid == 0 ? 'system' : '-'));
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onSecondaryTapDown:
           (details) => showContextMenu(
             context,
