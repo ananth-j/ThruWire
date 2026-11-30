@@ -1,3 +1,4 @@
+import '../../../core/utils/string_match.dart';
 import 'log_entry.dart';
 
 /// Display mode for Android system noise suppression.
@@ -14,8 +15,12 @@ enum NoiseFilterMode {
   onlyNoise,
 }
 
+enum _TagNoiseKind { noise, artOrZygote, clean }
+
 /// Helper that identifies repetitive Android OS background chatter and hardware daemons.
 class NoiseFilter {
+  static final Map<String, _TagNoiseKind> _tagKindCache = {};
+  static const int _maxTagCacheSize = 1024;
   /// Normalized lowercase set of Android OS daemon and framework tags that frequently
   /// spam logcat without providing user-app debugging value.
   static final Set<String> _knownNoiseTagsLower = {
@@ -164,31 +169,50 @@ class NoiseFilter {
       return false;
     }
 
-    final lowerTag = entry.tag.toLowerCase().trim();
+    final kind = _classifyTag(entry.tag);
+    if (kind == _TagNoiseKind.noise) return true;
 
-    // 3. Known system noise tags
-    if (_knownNoiseTagsLower.contains(lowerTag)) return true;
-
-    // 4. Common subsystem prefixes
-    for (final prefix in _noisePrefixes) {
-      if (lowerTag.startsWith(prefix)) return true;
-    }
+    // Chatty can identify the tag even when its message uses another format.
+    if (entry.tag.trim().toLowerCase() == 'chatty') return true;
 
     // 5. ART & Zygote background garbage collection chatter
-    if (lowerTag == 'art' || lowerTag == 'zygote' || lowerTag == 'zygote64') {
-      final lowerMsg = entry.msg.toLowerCase();
-      if (lowerMsg.contains('concurrent') ||
-          lowerMsg.contains('gc for alloc') ||
-          lowerMsg.contains('freed')) {
+    if (kind == _TagNoiseKind.artOrZygote) {
+      if (containsIgnoreCase(entry.msg, 'concurrent', needleIsAscii: true) ||
+          containsIgnoreCase(entry.msg, 'gc for alloc', needleIsAscii: true) ||
+          containsIgnoreCase(entry.msg, 'freed', needleIsAscii: true)) {
         return true;
       }
     }
 
     // 6. Generic chatty throttle summary line
-    if (lowerTag == 'chatty' || entry.msg.startsWith('chatty')) {
+    if (entry.msg.startsWith('chatty')) {
       return true;
     }
 
     return false;
+  }
+
+  static _TagNoiseKind _classifyTag(String tag) {
+    final cached = _tagKindCache[tag];
+    if (cached != null) return cached;
+
+    final lowerTag = tag.toLowerCase().trim();
+    _TagNoiseKind kind;
+    if (_knownNoiseTagsLower.contains(lowerTag)) {
+      kind = _TagNoiseKind.noise;
+    } else if (_noisePrefixes.any(lowerTag.startsWith)) {
+      kind = _TagNoiseKind.noise;
+    } else if (lowerTag == 'art' ||
+        lowerTag == 'zygote' ||
+        lowerTag == 'zygote64') {
+      kind = _TagNoiseKind.artOrZygote;
+    } else {
+      kind = _TagNoiseKind.clean;
+    }
+
+    if (_tagKindCache.length < _maxTagCacheSize) {
+      _tagKindCache[tag] = kind;
+    }
+    return kind;
   }
 }

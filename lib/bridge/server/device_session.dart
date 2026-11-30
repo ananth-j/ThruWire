@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../core/utils/ring_buffer_list.dart';
 import 'runners/process_runner.dart';
 import 'runners/scrcpy_resolver.dart';
 
@@ -56,10 +57,13 @@ class DeviceSession {
   String _statusText = 'starting';
   bool _isDisposed = false;
 
-  final List<Map<String, dynamic>> _history = [];
+  final List<Map<String, dynamic>> _history = RingBufferList<Map<String, dynamic>>(
+    kHistorySize,
+  );
   List<Map<String, dynamic>> _pending = [];
   final Map<int, String> _pidToProcess = {};
   int _psTicks = 0;
+  bool _resolvingPid = false;
 
   final RegExp _logRe = RegExp(
     r'^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+)\s+(\d+)\s+(\d+)\s+([VDIWEFS])\s+(.*?)\s*: ?(.*)$',
@@ -162,66 +166,76 @@ class DeviceSession {
 
   /// Resolves the PID for the active package filter using `ps -A` and `pidof`.
   Future<void> resolvePid() async {
-    if (_isDisposed) return;
-
-    _psTicks++;
-    if (_pidToProcess.isEmpty ||
-        _psTicks % 3 == 0 ||
-        (_packageFilter != null && _appPid == null)) {
-      try {
-        final r = await processRunner.run(adbPath, [
-          '-s',
-          serial,
-          'shell',
-          'ps',
-          '-A',
-        ]);
-        for (final l in (r.stdout as String).split('\n')) {
-          final cols = l.trim().split(_wsRe);
-          if (cols.length >= 9) {
-            final p = int.tryParse(cols[1]);
-            final name = cols.last;
-            if (p != null && name.isNotEmpty) {
-              _pidToProcess[p] = name;
+    if (_isDisposed || _resolvingPid) return;
+    _resolvingPid = true;
+    try {
+      _psTicks++;
+      if (_pidToProcess.isEmpty ||
+          _psTicks % 3 == 0 ||
+          (_packageFilter != null && _appPid == null)) {
+        try {
+          final r = await processRunner.run(adbPath, [
+            '-s',
+            serial,
+            'shell',
+            'ps',
+            '-A',
+          ]);
+          if (r.exitCode == 0) {
+            final freshPids = <int, String>{};
+            for (final l in (r.stdout as String).split('\n')) {
+              final cols = l.trim().split(_wsRe);
+              if (cols.length >= 9) {
+                final p = int.tryParse(cols[1]);
+                final name = cols.last;
+                if (p != null && name.isNotEmpty) {
+                  freshPids[p] = name;
+                }
+              }
             }
+            _pidToProcess
+              ..clear()
+              ..addAll(freshPids);
           }
-        }
-      } catch (_) {}
-    }
-
-    final pkg = _packageFilter;
-    if (pkg == null) {
-      _appPid = null;
-      return;
-    }
-
-    int? pid;
-    for (final entry in _pidToProcess.entries) {
-      if (entry.value == pkg || entry.value.endsWith(pkg)) {
-        pid = entry.key;
-        break;
+        } catch (_) {}
       }
-    }
 
-    if (pid == null) {
-      try {
-        final r = await processRunner.run(adbPath, [
-          '-s',
-          serial,
-          'shell',
-          'pidof',
-          '-s',
-          pkg,
-        ]);
-        pid = int.tryParse(
-          (r.stdout as String).trim().split(_wsRe).first,
-        );
-      } catch (_) {}
-    }
+      final pkg = _packageFilter;
+      if (pkg == null) {
+        _appPid = null;
+        return;
+      }
 
-    if (pid != _appPid) {
-      _appPid = pid;
-      _system(pid == null ? '$pkg is not running' : '$pkg → pid $pid');
+      int? pid;
+      for (final entry in _pidToProcess.entries) {
+        if (entry.value == pkg || entry.value.endsWith(pkg)) {
+          pid = entry.key;
+          break;
+        }
+      }
+
+      if (pid == null) {
+        try {
+          final r = await processRunner.run(adbPath, [
+            '-s',
+            serial,
+            'shell',
+            'pidof',
+            '-s',
+            pkg,
+          ]);
+          pid = int.tryParse(
+            (r.stdout as String).trim().split(_wsRe).first,
+          );
+        } catch (_) {}
+      }
+
+      if (pid != _appPid) {
+        _appPid = pid;
+        _system(pid == null ? '$pkg is not running' : '$pkg → pid $pid');
+      }
+    } finally {
+      _resolvingPid = false;
     }
   }
 

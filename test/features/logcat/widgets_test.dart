@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thruwire/features/devices/device_controller.dart';
@@ -11,6 +12,7 @@ import 'package:thruwire/features/logcat/widgets/left_vertical_toolbar.dart';
 import 'package:thruwire/features/logcat/widgets/log_row.dart';
 import 'package:thruwire/features/logcat/widgets/log_tab_bar.dart';
 import 'package:thruwire/features/logcat/widgets/log_tab_pane.dart';
+import 'package:thruwire/features/logcat/widgets/log_table_view.dart';
 import 'package:thruwire/features/logcat/widgets/status_bar.dart';
 import 'package:thruwire/features/logcat/widgets/top_filter_bar.dart';
 import 'package:thruwire/protocol/messages.dart';
@@ -491,5 +493,70 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
       },
     );
+  });
+
+  group('LogTableView Widget Tests', () {
+    testWidgets('updates hovered row copy icon without rebuilding list', (
+      tester,
+    ) async {
+      setDesktopSize(tester);
+
+      final scrollCtrl = ScrollController();
+      addTearDown(scrollCtrl.dispose);
+      const entries = [
+        LogEntry(
+          seq: 1,
+          time: '10-18 10:00:00.000',
+          pid: 100,
+          tid: 100,
+          level: 'I',
+          tag: 'Tag1',
+          msg: 'Line one',
+        ),
+        LogEntry(
+          seq: 2,
+          time: '10-18 10:00:01.000',
+          pid: 100,
+          tid: 100,
+          level: 'W',
+          tag: 'Tag2',
+          msg: 'Line two',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        wrapWithTheme(
+          LogTableView(
+            entries: entries,
+            totalLinesCount: entries.length,
+            columns: LogColumnConfig.standard,
+            wrap: false,
+            autoScroll: true,
+            scrollController: scrollCtrl,
+            appPid: null,
+            packageFilter: '',
+            onCopy: (_) {},
+            onFilterTag: (_) {},
+            onFilterPackage: (_) {},
+            onScrollToEnd: () {},
+            onUpdateColumns: (_) {},
+          ),
+        ),
+      );
+
+      expect(find.byIcon(Icons.copy), findsNothing);
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+
+      await gesture.moveTo(tester.getCenter(find.text('Line one')));
+      await tester.pump();
+      expect(find.byIcon(Icons.copy), findsOneWidget);
+
+      await gesture.moveTo(tester.getCenter(find.text('Line two')));
+      await tester.pump();
+      expect(find.byIcon(Icons.copy), findsOneWidget);
+    });
   });
 }

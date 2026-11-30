@@ -410,10 +410,6 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
         final totalExtent =
             isHorizontal ? constraints.maxWidth : constraints.maxHeight;
         final available = (totalExtent - dividerExtent).clamp(1.0, double.infinity);
-        final firstExtent = (available * _controller.splitRatio).clamp(
-          120.0,
-          (available - 120.0).clamp(120.0, available),
-        );
 
         final firstPane = LogTabPane(
           key: const ValueKey('pane_0'),
@@ -442,29 +438,43 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
           palette: palette,
           onDragDelta: (delta) {
             if (available <= 0) return;
-            _controller.setSplitRatio((firstExtent + delta) / available);
+            final currentFirst = (available * _controller.splitRatio).clamp(
+              120.0,
+              (available - 120.0).clamp(120.0, available),
+            );
+            _controller.setSplitRatio((currentFirst + delta) / available);
           },
           onReset: () => _controller.setSplitRatio(0.5),
         );
 
-        if (isHorizontal) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(width: firstExtent, child: firstPane),
-              divider,
-              Expanded(child: secondPane),
-            ],
-          );
-        }
+        return ValueListenableBuilder<double>(
+          valueListenable: _controller.splitRatioNotifier,
+          builder: (context, ratio, _) {
+            final firstExtent = (available * ratio).clamp(
+              120.0,
+              (available - 120.0).clamp(120.0, available),
+            );
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(height: firstExtent, child: firstPane),
-            divider,
-            Expanded(child: secondPane),
-          ],
+            if (isHorizontal) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(width: firstExtent, child: firstPane),
+                  divider,
+                  Expanded(child: secondPane),
+                ],
+              );
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(height: firstExtent, child: firstPane),
+                divider,
+                Expanded(child: secondPane),
+              ],
+            );
+          },
         );
       },
     );

@@ -23,17 +23,23 @@ sealed class BridgeMessage {
           serial: serial,
         );
       case 'history':
+        final rawLines = json['lines'] as List? ?? const [];
         return HistoryMessage(
-          (json['lines'] as List? ?? [])
-              .map((e) => LogEntry.fromJson(e as Map<String, dynamic>))
-              .toList(),
+          List<LogEntry>.generate(
+            rawLines.length,
+            (i) => LogEntry.fromJson(rawLines[i] as Map<String, dynamic>),
+            growable: false,
+          ),
           serial: serial,
         );
       case 'lines':
+        final rawLines = json['lines'] as List? ?? const [];
         return LogBatchMessage(
-          (json['lines'] as List? ?? [])
-              .map((e) => LogEntry.fromJson(e as Map<String, dynamic>))
-              .toList(),
+          List<LogEntry>.generate(
+            rawLines.length,
+            (i) => LogEntry.fromJson(rawLines[i] as Map<String, dynamic>),
+            growable: false,
+          ),
           serial: serial,
         );
       case 'clear':

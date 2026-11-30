@@ -366,9 +366,10 @@ class _LogTableViewState extends State<LogTableView> {
 // Isolated hover + list widget
 // ---------------------------------------------------------------------------
 
-/// Owns the [ValueListenableBuilder] for hover state so that moving the mouse
-/// over a row only rebuilds this subtree — the [LogTableView] header, the
-/// "scroll to end" button, and all ancestor widgets stay completely untouched.
+/// Owns the per-row hover wiring so that moving the mouse over a row only
+/// rebuilds the two rows whose hover state actually flips — the [LogTableView]
+/// header, the [ListView.builder], the "scroll to end" button, and all
+/// unrelated rows stay completely untouched.
 ///
 /// Each row is additionally wrapped in a [RepaintBoundary] so that painting
 /// one highlighted row does not mark its neighbours dirty.
@@ -403,37 +404,116 @@ class _HoverIsolatedList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<int?>(
-      valueListenable: hoveredSeq,
-      builder: (context, hovered, _) {
-        return ListView.builder(
-          controller: scrollController,
-          // Fixed row height lets Flutter skip layout entirely for off-screen
-          // items. Must stay in sync with LogcatController._rowExtent.
-          itemExtent: wrap ? null : 23.0,
-          addAutomaticKeepAlives: false,
-          addRepaintBoundaries: true, // Flutter adds RepaintBoundary per item
-          padding: EdgeInsets.zero,
-          itemCount: entries.length,
-          itemBuilder: (context, i) {
-            final e = entries[i];
-            return LogRow(
-              key: ValueKey(e.seq),
-              entry: e,
-              columns: columns,
-              wrap: wrap,
-              compact: compact,
-              appPid: appPid,
-              packageFilter: packageFilter,
-              hoveredSeq: hovered,
-              onHover: onHover,
-              onCopy: onCopy,
-              onFilterTag: onFilterTag,
-              onFilterPackage: onFilterPackage,
-            );
-          },
+    return ListView.builder(
+      controller: scrollController,
+      // Fixed row height lets Flutter skip layout entirely for off-screen
+      // items. Must stay in sync with LogcatController._rowExtent.
+      itemExtent: wrap ? null : 23.0,
+      addAutomaticKeepAlives: false,
+      addRepaintBoundaries: true, // Flutter adds RepaintBoundary per item
+      addSemanticIndexes: false,
+      padding: EdgeInsets.zero,
+      itemCount: entries.length,
+      itemBuilder: (context, i) {
+        final e = entries[i];
+        return _HoverableLogRow(
+          key: ValueKey(e.seq),
+          hoveredSeq: hoveredSeq,
+          entry: e,
+          columns: columns,
+          wrap: wrap,
+          compact: compact,
+          appPid: appPid,
+          packageFilter: packageFilter,
+          onHover: onHover,
+          onCopy: onCopy,
+          onFilterTag: onFilterTag,
+          onFilterPackage: onFilterPackage,
         );
       },
+    );
+  }
+}
+
+class _HoverableLogRow extends StatefulWidget {
+  const _HoverableLogRow({
+    super.key,
+    required this.hoveredSeq,
+    required this.entry,
+    required this.columns,
+    required this.wrap,
+    required this.compact,
+    required this.appPid,
+    required this.packageFilter,
+    required this.onHover,
+    required this.onCopy,
+    required this.onFilterTag,
+    required this.onFilterPackage,
+  });
+
+  final ValueListenable<int?> hoveredSeq;
+  final LogEntry entry;
+  final LogColumnConfig columns;
+  final bool wrap;
+  final bool compact;
+  final int? appPid;
+  final String packageFilter;
+  final ValueChanged<int?> onHover;
+  final ValueChanged<LogEntry> onCopy;
+  final ValueChanged<String> onFilterTag;
+  final ValueChanged<String> onFilterPackage;
+
+  @override
+  State<_HoverableLogRow> createState() => _HoverableLogRowState();
+}
+
+class _HoverableLogRowState extends State<_HoverableLogRow> {
+  late bool _isHovered;
+
+  @override
+  void initState() {
+    super.initState();
+    _isHovered = widget.hoveredSeq.value == widget.entry.seq;
+    widget.hoveredSeq.addListener(_onHoverChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _HoverableLogRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.hoveredSeq != widget.hoveredSeq) {
+      oldWidget.hoveredSeq.removeListener(_onHoverChanged);
+      widget.hoveredSeq.addListener(_onHoverChanged);
+    }
+    _isHovered = widget.hoveredSeq.value == widget.entry.seq;
+  }
+
+  void _onHoverChanged() {
+    final next = widget.hoveredSeq.value == widget.entry.seq;
+    if (next != _isHovered) {
+      setState(() => _isHovered = next);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.hoveredSeq.removeListener(_onHoverChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LogRow(
+      entry: widget.entry,
+      columns: widget.columns,
+      wrap: widget.wrap,
+      compact: widget.compact,
+      appPid: widget.appPid,
+      packageFilter: widget.packageFilter,
+      hoveredSeq: _isHovered ? widget.entry.seq : null,
+      onHover: widget.onHover,
+      onCopy: widget.onCopy,
+      onFilterTag: widget.onFilterTag,
+      onFilterPackage: widget.onFilterPackage,
     );
   }
 }

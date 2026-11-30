@@ -1,3 +1,5 @@
+import '../../../core/utils/string_match.dart';
+
 /// A small Android Studio Logcat-style query evaluator.
 ///
 /// Terms are ANDed. Supported fields are tag, package, process, message, and
@@ -27,7 +29,9 @@ class LogQueryTerm {
     required this.negated,
     required this.regex,
     this.compiledRegex,
-  }) : _lowerValue = value.toLowerCase();
+  }) : _lowerValue = value.toLowerCase(),
+       _isAscii = isAsciiString(value),
+       _hasSpace = value.contains(' ');
 
   final String? field;
   final String value;
@@ -35,11 +39,45 @@ class LogQueryTerm {
   final bool regex;
   final RegExp? compiledRegex;
   final String _lowerValue;
+  final bool _isAscii;
+  final bool _hasSpace;
 
   bool matches(String candidate) {
-    final matched = regex
-        ? compiledRegex?.hasMatch(candidate) ?? false
-        : candidate.toLowerCase().contains(_lowerValue);
+    final matched =
+        regex
+            ? compiledRegex?.hasMatch(candidate) ?? false
+            : containsIgnoreCase(
+              candidate,
+              _lowerValue,
+              needleIsAscii: _isAscii,
+            );
+    return negated ? !matched : matched;
+  }
+
+  /// Evaluates an unqualified term against `'$tag $msg'` without allocating
+  /// a concatenated string on the common path.
+  bool matchesTagAndMessage(String tag, String msg) {
+    bool matched;
+    if (regex) {
+      final re = compiledRegex;
+      if (re == null) {
+        matched = false;
+      } else {
+        matched =
+            re.hasMatch(tag) || re.hasMatch(msg) || re.hasMatch('$tag $msg');
+      }
+    } else {
+      matched =
+          containsIgnoreCase(tag, _lowerValue, needleIsAscii: _isAscii) ||
+          containsIgnoreCase(msg, _lowerValue, needleIsAscii: _isAscii);
+      if (!matched && _hasSpace) {
+        matched = containsIgnoreCase(
+          '$tag $msg',
+          _lowerValue,
+          needleIsAscii: _isAscii,
+        );
+      }
+    }
     return negated ? !matched : matched;
   }
 }

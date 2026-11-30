@@ -43,6 +43,8 @@ class AdbTracker {
   Process? _process;
   Timer? _reconnectTimer;
   bool _isDisposed = false;
+  bool _refreshing = false;
+  bool _refreshQueued = false;
   List<AdbDeviceEntry> _currentDevices = const [];
 
   List<AdbDeviceEntry> get devices => _currentDevices;
@@ -96,23 +98,36 @@ class AdbTracker {
     }
   }
 
-  void _onTrackLine(String line) async {
+  void _onTrackLine(String line) {
     // On any change event from track-devices (including empty line on disconnect),
-    // refresh device list to accurately capture current devices and authorizations.
-    await _refreshFullDeviceList();
+    // refresh device list while coalescing bursts into a single sequential query.
+    unawaited(_refreshFullDeviceList());
   }
 
   Future<void> _refreshFullDeviceList() async {
     if (_isDisposed) return;
+    if (_refreshing) {
+      _refreshQueued = true;
+      return;
+    }
+    _refreshing = true;
     try {
-      final r = await processRunner.run(adbPath, ['devices', '-l']);
-      final output = r.stdout as String;
-      final parsed = parseAdbDevicesOutput(output);
+      do {
+        _refreshQueued = false;
+        if (_isDisposed) break;
+        try {
+          final r = await processRunner.run(adbPath, ['devices', '-l']);
+          final output = r.stdout as String;
+          final parsed = parseAdbDevicesOutput(output);
 
-      _currentDevices = parsed;
-      onDevicesChanged?.call(_currentDevices);
-    } catch (e) {
-      onError?.call('Failed to refresh devices: $e');
+          _currentDevices = parsed;
+          onDevicesChanged?.call(_currentDevices);
+        } catch (e) {
+          onError?.call('Failed to refresh devices: $e');
+        }
+      } while (_refreshQueued && !_isDisposed);
+    } finally {
+      _refreshing = false;
     }
   }
 

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/utils/ring_buffer_list.dart';
 import 'log_entry.dart';
 import 'log_query.dart';
 import 'noise_filter.dart';
@@ -86,8 +87,8 @@ class LogTabState {
   final TextEditingController pkgController;
   final ScrollController scrollController = ScrollController();
 
-  final List<LogEntry> lines = [];
-  final List<LogEntry> visible = [];
+  final List<LogEntry> lines = RingBufferList<LogEntry>(256);
+  final List<LogEntry> visible = RingBufferList<LogEntry>(256);
 
   final ValueNotifier<List<LogEntry>> visibleNotifier =
       ValueNotifier<List<LogEntry>>([]);

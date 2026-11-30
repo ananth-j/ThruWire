@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/constants.dart';
+import '../../core/utils/string_match.dart';
 import '../../protocol/commands.dart';
 import '../../protocol/messages.dart';
 import '../../src/bridge_manager.dart';
@@ -50,6 +51,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
   final Map<String, VoidCallback> _scrollListeners = {};
   final Map<String, Timer> _searchDebounces = {};
+  final Set<String> _pendingScrollTabs = {};
+  bool _isProgrammaticScroll = false;
 
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
@@ -70,7 +73,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   String? _pane1TabId;
   int _focusedPane = 0;
   LogSplitAxis _splitAxis = LogSplitAxis.none;
-  double _splitRatio = 0.5;
+  final ValueNotifier<double> splitRatioNotifier = ValueNotifier<double>(0.5);
   int _nextTabCounter = 2;
   bool _userModifiedTabs = false;
 
@@ -150,7 +153,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   String? get activeTabSerial => _effectiveSerialFor(activeTab);
 
   LogSplitAxis get splitAxis => _splitAxis;
-  double get splitRatio => _splitRatio;
+  double get splitRatio => splitRatioNotifier.value;
   int get focusedPane => _focusedPane;
   bool get isSplit => _splitAxis != LogSplitAxis.none && secondaryTab != null;
   LogTabState get primaryTab => _tabById(_pane0TabId);
@@ -273,7 +276,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _onTabScroll(LogTabState tab) {
-    if (!tab.scrollController.hasClients) return;
+    if (_isProgrammaticScroll || !tab.scrollController.hasClients) return;
     final max = tab.scrollController.position.maxScrollExtent;
     final current = tab.scrollController.offset;
     final atBottom = max <= 0 || current >= (max - 50);
@@ -292,6 +295,15 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
   static const double _rowExtent = 23.0;
 
+  void _jumpToWithoutScrollTrigger(ScrollController ctrl, double offset) {
+    _isProgrammaticScroll = true;
+    try {
+      ctrl.jumpTo(offset);
+    } finally {
+      _isProgrammaticScroll = false;
+    }
+  }
+
   void scrollToBottom([String? tabId]) {
     final tab = tabId != null ? (_tabByIdOrNull(tabId) ?? activeTab) : activeTab;
     if (!_isAppActive || !tab.scrollController.hasClients) return;
@@ -303,11 +315,14 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         0.0,
         double.infinity,
       );
-      tab.scrollController.jumpTo(target);
+      _jumpToWithoutScrollTrigger(tab.scrollController, target);
     } else {
+      if (!_pendingScrollTabs.add(tab.id)) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        _pendingScrollTabs.remove(tab.id);
         if (!tab.isDisposed && tab.autoScroll && tab.scrollController.hasClients) {
-          tab.scrollController.jumpTo(
+          _jumpToWithoutScrollTrigger(
+            tab.scrollController,
             tab.scrollController.position.maxScrollExtent,
           );
         }
@@ -332,7 +347,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     tab.scrollOffset = 0.0;
     notifyListeners();
     if (tab.scrollController.hasClients) {
-      tab.scrollController.jumpTo(0);
+      _jumpToWithoutScrollTrigger(tab.scrollController, 0);
     }
   }
 
@@ -579,6 +594,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     final currentPkg = tab.packageFilter.trim();
+    final lowerPkg = currentPkg.toLowerCase();
+    final lowerPkgIsAscii = isAsciiString(lowerPkg);
     final currentAppPid = appPidForTab(tab);
     final isReduced = tab.noiseMode == NoiseFilterMode.reduce;
     final needsNoiseCheck =
@@ -602,6 +619,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         l,
         tab: tab,
         currentPkg: currentPkg,
+        lowerPkg: lowerPkg,
+        lowerPkgIsAscii: lowerPkgIsAscii,
         tabAppPid: currentAppPid,
         isNoise: isNoise,
       )) {
@@ -815,9 +834,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
   void setSplitRatio(double ratio) {
     final clamped = ratio.clamp(0.2, 0.8);
-    if ((_splitRatio - clamped).abs() < 0.001) return;
-    _splitRatio = clamped;
-    notifyListeners();
+    if ((splitRatioNotifier.value - clamped).abs() < 0.001) return;
+    splitRatioNotifier.value = clamped;
   }
 
   void focusPane(int paneIndex) {
@@ -1170,15 +1188,22 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     LogEntry e, {
     required LogTabState tab,
     required String currentPkg,
+    required String lowerPkg,
+    required bool lowerPkgIsAscii,
     required int? tabAppPid,
     required bool isNoise,
   }) {
     if (e.rank < tab.cachedMinRank) return false;
 
-    if (currentPkg.isNotEmpty) {
-      final lowerPkg = currentPkg.toLowerCase();
-      final entryPkg = e.pkg?.toLowerCase();
-      final matchesPkg = entryPkg != null && entryPkg.contains(lowerPkg);
+    if (lowerPkg.isNotEmpty) {
+      final entryPkg = e.pkg;
+      final matchesPkg =
+          entryPkg != null &&
+          containsIgnoreCase(
+            entryPkg,
+            lowerPkg,
+            needleIsAscii: lowerPkgIsAscii,
+          );
       final matchesPid = tabAppPid != null && e.pid == tabAppPid;
       if (!matchesPkg && !matchesPid) return false;
     }
@@ -1204,7 +1229,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         ),
         'level' => _matchesLevelTerm(e, term.value, term.negated),
         'is' => term.matches(isNoise ? 'noise' : 'clean'),
-        _ => term.matches('${e.tag} ${e.msg}'),
+        _ => term.matchesTagAndMessage(e.tag, e.msg),
       };
       if (!matched) return false;
     }
@@ -1242,6 +1267,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         tab.noiseMode == NoiseFilterMode.onlyNoise ||
         tab.cachedQuery.hasNoiseTerm;
     final currentPkg = tab.packageFilter.trim();
+    final lowerPkg = currentPkg.toLowerCase();
+    final lowerPkgIsAscii = isAsciiString(lowerPkg);
     final currentAppPid = appPidForTab(tab);
     final clearedAfter = tab.clearedAfterSeq;
 
@@ -1259,6 +1286,8 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
         e,
         tab: tab,
         currentPkg: currentPkg,
+        lowerPkg: lowerPkg,
+        lowerPkgIsAscii: lowerPkgIsAscii,
         tabAppPid: currentAppPid,
         isNoise: isNoise,
       )) {
@@ -1550,6 +1579,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     _emptyVisibleNotifier.dispose();
     _emptyStatsNotifier.dispose();
     _dummyScrollController.dispose();
+    splitRatioNotifier.dispose();
     stopBridge();
     super.dispose();
   }

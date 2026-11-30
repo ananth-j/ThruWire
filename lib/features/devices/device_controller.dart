@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../../core/utils/ring_buffer_list.dart';
 import '../logcat/models/log_entry.dart';
 import '../logcat/models/noise_filter.dart';
 import 'models/device_info.dart';
@@ -12,7 +13,7 @@ class DeviceTabState {
   DeviceTabState({required this.serial});
 
   final String serial;
-  final List<LogEntry> lines = [];
+  final List<LogEntry> lines = RingBufferList<LogEntry>(256);
   List<LogEntry> visible = [];
   String search = '';
   String minLevel = 'V';
@@ -57,14 +58,25 @@ class DeviceController extends ChangeNotifier {
 
   /// Updates the connected devices list from server status messages.
   void updateDevices(List<DeviceInfo> devices, {String? serverActiveDevice}) {
+    final devicesChanged = !listEquals(_devices, devices);
+    final prevActive = _activeDevice;
+    final prevPicked = _pickedDevice;
+
     _devices = devices;
     if (_activeDevice == null || !_devices.any((d) => d.serial == _activeDevice)) {
       _activeDevice = serverActiveDevice ?? (_devices.isNotEmpty ? _devices.first.serial : null);
       _pickedDevice = _activeDevice;
     }
     final activeSerials = _devices.map((d) => d.serial).toSet();
+    final beforeTabCount = _tabStates.length;
     _tabStates.removeWhere((k, _) => !activeSerials.contains(k));
-    notifyListeners();
+
+    if (devicesChanged ||
+        _activeDevice != prevActive ||
+        _pickedDevice != prevPicked ||
+        _tabStates.length != beforeTabCount) {
+      notifyListeners();
+    }
   }
 
   /// Changes the currently active device tab.
