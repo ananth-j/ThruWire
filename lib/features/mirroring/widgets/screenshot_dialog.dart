@@ -112,43 +112,54 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
             side: BorderSide(color: palette.border),
           ),
           insetPadding: const EdgeInsets.symmetric(
-            horizontal: 40,
+            horizontal: 24,
             vertical: 24,
           ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 800, maxHeight: 700),
+          child: SizedBox(
+            width: 760,
+            height: 620,
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // Header
                 Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 14),
                   child: Row(
                     children: [
-                      Icon(Icons.photo_camera, size: 18, color: palette.accent),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Screenshot ${widget.serial != null ? '(${widget.serial})' : ''}',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: palette.text,
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: palette.accent.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Icon(Icons.photo_camera_outlined, size: 19, color: palette.accent),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('Screenshot', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: palette.text)),
+                            if (widget.serial != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(widget.serial!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: palette.dim)),
+                              ),
+                          ],
                         ),
                       ),
-                      const Spacer(),
-                      Text(
-                        '${(widget.bytes.lengthInBytes / 1024).toStringAsFixed(1)} KB',
-                        style: TextStyle(fontSize: 11, color: palette.dim),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(6), border: Border.all(color: palette.border)),
+                        child: Text('${(widget.bytes.lengthInBytes / 1024).toStringAsFixed(1)} KB', style: TextStyle(fontSize: 11, color: palette.dim)),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 10),
                       IconButton(
                         icon: Icon(Icons.close, size: 18, color: palette.dim),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
+                        tooltip: 'Close',
+                        visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.of(context).pop(),
                       ),
                     ],
@@ -157,21 +168,29 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                 Divider(height: 1, color: palette.border),
 
                 // Preview Image
-                Flexible(
+                Expanded(
                   child: Container(
-                    color: Colors.black.withValues(alpha: 0.2),
-                    padding: const EdgeInsets.all(16),
+                    color: Colors.black.withValues(alpha: 0.16),
+                    padding: const EdgeInsets.all(20),
                     alignment: Alignment.center,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Image.memory(widget.bytes, fit: BoxFit.contain),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: palette.border.withValues(alpha: 0.8)),
+                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 18, offset: const Offset(0, 8))],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: Image.memory(widget.bytes, fit: BoxFit.contain),
+                      ),
                     ),
                   ),
                 ),
 
                 if (_copyError != null)
                   Container(
-                    margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                    margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 8,
@@ -201,27 +220,23 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
 
                 // Actions
                 Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 10,
-                    runSpacing: 8,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Row(
                     children: [
+                      const Spacer(),
                       OutlinedButton(
                         style: OutlinedButton.styleFrom(
                           foregroundColor: palette.text,
                           side: BorderSide(color: palette.border),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         ),
                         onPressed: () => Navigator.of(context).pop(),
                         child: const Text('Close'),
                       ),
                       if (widget.onCopy != null)
-                        Tooltip(
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: Tooltip(
                           message: 'Copy to Clipboard (Ctrl+C)',
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
@@ -231,10 +246,7 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                                 color:
                                     _copied ? palette.accent : palette.border,
                               ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 10,
-                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                             ),
                             icon:
                                 _isCopying
@@ -260,15 +272,15 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                             ),
                             onPressed: _isCopying ? null : _handleCopy,
                           ),
+                          ),
                         ),
-                      FilledButton.icon(
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: FilledButton.icon(
                         style: FilledButton.styleFrom(
                           backgroundColor: palette.accent,
                           foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         ),
                         icon: const Icon(Icons.download, size: 16),
                         label: const Text('Save to Downloads'),
@@ -276,6 +288,7 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                           Navigator.of(context).pop();
                           await widget.onSave(widget.bytes);
                         },
+                        ),
                       ),
                     ],
                   ),
