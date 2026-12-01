@@ -4,19 +4,25 @@ import 'package:flutter/foundation.dart';
 import '../../src/export.dart';
 import 'services/capture_client.dart';
 
+/// Callback signature for copying raw PNG bytes to the system clipboard.
+typedef ImageClipboardCopier = Future<void> Function(List<int> pngBytes);
+
 /// Service managing device screenshot capture, screen recording lifecycle,
 /// and file export.
 class CaptureService {
   CaptureService({
     CaptureClient? client,
+    ImageClipboardCopier? copyImage,
     String? bridgeHost,
     int bridgePort = 8080,
   }) : _client = client ?? CaptureClient(),
+       _copyImage = copyImage ?? copyPngToClipboard,
        _bridgeHost =
            bridgeHost ?? (Uri.base.host.isEmpty ? '127.0.0.1' : Uri.base.host),
        _bridgePort = bridgePort;
 
   final CaptureClient _client;
+  final ImageClipboardCopier _copyImage;
   final String _bridgeHost;
   final int _bridgePort;
 
@@ -123,6 +129,14 @@ class CaptureService {
       activeRecordingSerial.value = null;
       recordingDuration.value = Duration.zero;
     }
+  }
+
+  /// Copies PNG screenshot [bytes] to the system clipboard.
+  Future<void> copyScreenshotToClipboard(List<int> bytes) async {
+    if (bytes.isEmpty) {
+      throw ArgumentError.value(bytes, 'bytes', 'Screenshot data is empty');
+    }
+    await _copyImage(bytes);
   }
 
   /// Exports screenshot bytes to user's Downloads directory.

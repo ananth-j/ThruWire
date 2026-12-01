@@ -100,6 +100,27 @@ class _MultiScreenGridState extends State<MultiScreenGrid> {
     }
   }
 
+  Future<void> _copySnapshot(Uint8List bytes) async {
+    try {
+      await widget.captureService.copyScreenshotToClipboard(bytes);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Screenshot copied to clipboard'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text('Copy failed: $e'),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
   Future<void> _screenshotAll() async {
     if (_isBulkActionInProgress) return;
     setState(() => _isBulkActionInProgress = true);
@@ -425,20 +446,36 @@ class _MultiScreenGridState extends State<MultiScreenGrid> {
 
     if (snapshotBytes != null) {
       return Stack(
-        alignment: Alignment.center,
+        fit: StackFit.expand,
         children: [
           Padding(
             padding: const EdgeInsets.all(6.0),
-            child: Image.memory(snapshotBytes, fit: BoxFit.contain),
+            child: Center(
+              child: Image.memory(snapshotBytes, fit: BoxFit.contain),
+            ),
           ),
           Positioned(
             bottom: 8,
             right: 8,
-            child: FloatingActionButton.small(
-              heroTag: 'refresh_$serial',
-              backgroundColor: palette.panel,
-              child: Icon(Icons.refresh, size: 16, color: palette.text),
-              onPressed: () => _refreshSnapshot(serial),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FloatingActionButton.small(
+                  heroTag: 'copy_$serial',
+                  tooltip: 'Copy screenshot to clipboard',
+                  backgroundColor: palette.panel,
+                  child: Icon(Icons.copy, size: 16, color: palette.text),
+                  onPressed: () => _copySnapshot(snapshotBytes),
+                ),
+                const SizedBox(width: 6),
+                FloatingActionButton.small(
+                  heroTag: 'refresh_$serial',
+                  tooltip: 'Refresh snapshot',
+                  backgroundColor: palette.panel,
+                  child: Icon(Icons.refresh, size: 16, color: palette.text),
+                  onPressed: () => _refreshSnapshot(serial),
+                ),
+              ],
             ),
           ),
         ],

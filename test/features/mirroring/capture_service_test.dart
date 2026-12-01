@@ -142,5 +142,31 @@ void main() {
         expect(mp4Path, endsWith('.mp4'));
       },
     );
+
+    test(
+      'copyScreenshotToClipboard delegates PNG bytes to clipboard copier',
+      () async {
+        List<int>? copiedBytes;
+        final copyService = CaptureService(
+          client: mockClient,
+          copyImage: (bytes) async {
+            copiedBytes = bytes;
+          },
+        );
+        addTearDown(copyService.dispose);
+
+        final pngBytes = [0x89, 0x50, 0x4E, 0x47];
+        await copyService.copyScreenshotToClipboard(pngBytes);
+
+        expect(copiedBytes, equals(pngBytes));
+      },
+    );
+
+    test('copyScreenshotToClipboard rejects empty bytes', () async {
+      await expectLater(
+        () => service.copyScreenshotToClipboard(const []),
+        throwsArgumentError,
+      );
+    });
   });
 }

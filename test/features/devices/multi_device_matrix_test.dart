@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,10 @@ import 'package:thruwire/features/mirroring/widgets/multi_screen_grid.dart';
 import 'package:thruwire/protocol/messages.dart';
 import 'package:thruwire/src/palette.dart';
 
+final Uint8List _validPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+);
+
 class MockMatrixCaptureClient implements CaptureClient {
   final List<String> capturedSerials = [];
 
@@ -19,7 +24,7 @@ class MockMatrixCaptureClient implements CaptureClient {
   Future<Uint8List?> getScreenshot(Uri uri) async {
     final serial = uri.queryParameters['serial'] ?? 'default';
     capturedSerials.add(serial);
-    return Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
+    return _validPng;
   }
 
   @override
@@ -239,6 +244,64 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(mockClient.capturedSerials, containsAll(['d-1', 'd-2', 'd-3']));
+      },
+    );
+
+    testWidgets(
+      'MultiScreenGrid static snapshot tile exposes copy to clipboard button',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        List<int>? copiedBytes;
+        final mockClient = MockMatrixCaptureClient();
+        final captureService = CaptureService(
+          client: mockClient,
+          copyImage: (bytes) async {
+            copiedBytes = bytes;
+          },
+        );
+        addTearDown(captureService.dispose);
+
+        // 3 devices: first 2 go live with scrcpy, 3rd stays in static snapshot mode.
+        const devices = [
+          DeviceInfo(serial: 'd-1', model: 'Device 1', authorized: true),
+          DeviceInfo(serial: 'd-2', model: 'Device 2', authorized: true),
+          DeviceInfo(serial: 'd-3', model: 'Device 3', authorized: true),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark().copyWith(
+              extensions: const [kDarkModernPalette],
+            ),
+            home: Scaffold(
+              body: MultiScreenGrid(
+                devices: devices,
+                captureService: captureService,
+                onSelectDevice: (_) {},
+              ),
+            ),
+          ),
+        );
+
+        await tester.ensureVisible(find.text('Capture Snapshot'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Capture Snapshot'));
+        await tester.pumpAndSettle();
+
+        expect(find.byIcon(Icons.copy), findsOneWidget);
+        await tester.ensureVisible(find.byIcon(Icons.copy));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.copy));
+        await tester.pumpAndSettle();
+
+        expect(copiedBytes, equals(_validPng));
+        expect(find.text('Screenshot copied to clipboard'), findsOneWidget);
       },
     );
   });

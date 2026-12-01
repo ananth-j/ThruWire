@@ -118,6 +118,10 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
             );
             _notify('Screenshot saved: $path');
           },
+          onCopy: (b) async {
+            await _captureService.copyScreenshotToClipboard(b);
+            _notify('Screenshot copied to clipboard');
+          },
         );
       } else {
         _notify('Screenshot failed (no image data returned)', isError: true);
