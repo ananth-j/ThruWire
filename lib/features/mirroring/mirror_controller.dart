@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'services/capture_client.dart';
+import 'services/native_mirror_session.dart';
 
 /// Starts and manages the native scrcpy client used for live screen mirroring.
 class MirrorController {
@@ -11,7 +12,9 @@ class MirrorController {
     CaptureClient? client,
     String? bridgeHost,
     int bridgePort = 8080,
+    bool? useNativeRenderer,
   }) : _client = client ?? CaptureClient(),
+       _nativeUnavailable = !(useNativeRenderer ?? defaultUseNativeRenderer),
        _bridgeHost =
            bridgeHost ?? (Uri.base.host.isEmpty ? '127.0.0.1' : Uri.base.host),
        _bridgePort = bridgePort;
@@ -28,6 +31,17 @@ class MirrorController {
   final ValueNotifier<bool> isScrcpyEmbedded = ValueNotifier<bool>(false);
   final ValueNotifier<String?> errorMessage = ValueNotifier<String?>(null);
   final ValueNotifier<String?> lastScrcpyStatus = ValueNotifier<String?>(null);
+
+  /// In-app mirror session (macOS). When non-null the stream is rendered in a
+  /// Flutter texture instead of an external scrcpy window.
+  final ValueNotifier<NativeMirrorSession?> nativeSession =
+      ValueNotifier<NativeMirrorSession?>(null);
+  final bool _nativeUnavailable;
+
+  /// Whether new controllers render in-app by default. Tests that exercise the
+  /// bridge/external-window path turn this off.
+  @visibleForTesting
+  static bool defaultUseNativeRenderer = NativeMirrorSession.isSupported;
 
   String? activeSerial;
   bool _isDisposed = false;
@@ -82,6 +96,8 @@ class MirrorController {
       queryParameters: {'serial': targetSerial},
     );
 
+    if (!_nativeUnavailable) return _launchNative(targetSerial, launchCycle);
+
     final res = await _client.postJson(uri);
     final status = res?['status']?.toString() ?? 'error';
     if (_isDisposed || launchCycle != _openCycle) {
@@ -103,6 +119,71 @@ class MirrorController {
     return status;
   }
 
+  /// Starts the in-app renderer (macOS). There is deliberately no fallback to
+  /// an external scrcpy window: failures are reported so the user can retry.
+  Future<String> _launchNative(String serial, int launchCycle) async {
+    if (_native != null) return 'launched';
+
+    final session = NativeMirrorSession(serial: serial);
+    String? failure;
+    var notInstalled = false;
+    try {
+      await session.start();
+    } on NativeMirrorException catch (e) {
+      failure = e.message;
+      notInstalled = e.notInstalled;
+    } on MissingPluginException {
+      failure = 'The in-app screen renderer is missing from this build.';
+    }
+
+    if (failure != null) {
+      final status = notInstalled ? 'not_installed' : 'error';
+      if (!_isDisposed && launchCycle == _openCycle) {
+        lastScrcpyStatus.value = status;
+        isScrcpyRunning.value = false;
+        errorMessage.value = failure;
+      }
+      return status;
+    }
+
+    if (_isDisposed || launchCycle != _openCycle) {
+      await session.stop();
+      return 'launched';
+    }
+
+    session.onEnded = (reason) {
+      if (_native != session) return;
+      _native = null;
+      nativeSession.value = null;
+      isScrcpyRunning.value = false;
+      lastScrcpyStatus.value = 'error';
+      errorMessage.value = reason;
+      unawaited(session.stop());
+    };
+    _native = session;
+    nativeSession.value = session;
+    lastScrcpyStatus.value = 'launched';
+    errorMessage.value = null;
+    isScrcpyRunning.value = true;
+    isScrcpyEmbedded.value = false;
+    return 'launched';
+  }
+
+  NativeMirrorSession? _native;
+
+  /// Sends a touch to the in-app mirror (no-op when not mirroring in-app).
+  void sendTouch(int action, Offset position, Size canvas) =>
+      _native?.sendTouch(action, position, canvas);
+
+  void sendScroll(
+    Offset position,
+    Size canvas, {
+    double dx = 0,
+    double dy = 0,
+  }) => _native?.sendScroll(position, canvas, dx: dx, dy: dy);
+
+  void sendKey(int keycode) => _native?.sendKey(keycode);
+
   Future<bool> launchScrcpy({String? serial}) async =>
       await launchScrcpyWithStatus(serial: serial) == 'launched';
 
@@ -119,6 +200,13 @@ class MirrorController {
   }
 
   Future<void> _stopScrcpySession() async {
+    final native = _native;
+    if (native != null) {
+      _native = null;
+      nativeSession.value = null;
+      await native.stop();
+      return;
+    }
     if (isScrcpyEmbedded.value) await _detachEmbeddedWindow();
     final serial = activeSerial;
     if (serial == null) return;
@@ -158,11 +246,19 @@ class MirrorController {
 
   void dispose() {
     _isDisposed = true;
-    if (isScrcpyRunning.value) unawaited(_stopScrcpySession());
+    final native = _native;
+    _native = null;
+    if (native != null) {
+      native.onEnded = null;
+      unawaited(native.stop());
+    } else if (isScrcpyRunning.value) {
+      unawaited(_stopScrcpySession());
+    }
     isOpen.dispose();
     isPaused.dispose();
     isScrcpyRunning.dispose();
     isScrcpyEmbedded.dispose();
+    nativeSession.dispose();
     errorMessage.dispose();
     lastScrcpyStatus.dispose();
   }

@@ -60,7 +60,7 @@ All device serial numbers received via HTTP parameters or WebSocket messages are
 - Invalid serials are rejected with `400 Bad Request` or dropped before process invocation.
 
 ### 5. Shell Command Sanitization for Input Injection
-Text typed into the mirror view is sent to the device shell via `DeviceSession.sendInputText`:
+Text sent through the bridge `input` command or `POST /api/input` reaches the device shell via `DeviceSession.sendInputText`. The desktop UI does not currently expose typing into the mirror view.
 - All ASCII and unicode control characters (including `\r`, `\n`, `\0`, `\x1B`) are stripped to prevent splitting or injecting additional shell commands.
 - Spaces are encoded as `%s` according to Android's `input text` syntax.
 - All single quotes are escaped with `'\''`, and the final string is single-quoted for POSIX shell execution.
@@ -69,3 +69,13 @@ Text typed into the mirror view is sent to the device shell via `DeviceSession.s
 - Hard cap of 2 concurrent scrcpy mirror sessions (`kMaxConcurrentScrcpyWindows = 2`) to protect host CPU and device battery.
 - Logcat buffers are strictly bounded (3,000 lines on bridge server, 8,000 lines on frontend) with automatic FIFO pruning and incremental query evaluation to prevent out-of-memory issues.
 - Disconnected devices immediately trigger `DeviceSession.dispose()`, cleanly shutting down child ADB and shell processes.
+
+### 7. In-App Mirroring on macOS (not covered by the bridge controls)
+
+macOS mirroring bypasses the bridge, so the bridge token and `Origin` checks do not apply to it. While a mirror pane is open:
+
+- `adb forward` listens on a random `127.0.0.1` port that carries the device's video and control (touch/key injection) channels. Any process running as a local user can connect to it, and a process that connects first could take the video connection or inject input.
+- The port and the `scid` in the socket name are random, and the forward and device server are removed when the pane is closed.
+- The device-side server is `scrcpy-server`, pushed to `/data/local/tmp/scrcpy-server.jar` and run with shell privileges, the same as scrcpy does.
+
+Do not run the mirror pane on a shared multi-user machine where other local users are not trusted.

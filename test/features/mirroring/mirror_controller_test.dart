@@ -38,6 +38,7 @@ class MockMirrorCaptureClient implements CaptureClient {
 }
 
 void main() {
+  MirrorController.defaultUseNativeRenderer = false;
   group('MirrorController Unit Tests (Phase 4)', () {
     late MockMirrorCaptureClient mockClient;
     late MirrorController controller;

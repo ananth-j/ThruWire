@@ -121,7 +121,9 @@ Always measure with **release or profile builds**, never debug.
 
 - [x] **4.1 Use scrcpy for live mirroring**
   - scrcpy owns video capture, H.264 decoding, and touch/key input. The bridge only starts the native client.
-  - Windows hosts the scrcpy window inside the mirror pane; other desktop platforms open its own window.
+  - Windows hosts the scrcpy window inside the mirror pane; Linux opens its own window.
+  - macOS renders in-app: `scrcpy-server` runs on the device, the app reads its H.264 stream over an adb tunnel and decodes it with VideoToolbox into a Flutter texture (`NativeMirrorPlugin.swift`, `NativeMirrorSession`). No scrcpy client or fallback window.
+  - Open: in-app decoders for Windows (Media Foundation) and Linux (ffmpeg/VAAPI).
 
 - [x] **4.2 On-demand lifecycle**
   - scrcpy starts when the mirror pane opens. Windows closes its embedded window when the pane collapses.

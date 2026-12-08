@@ -8,6 +8,7 @@ import 'package:thruwire/features/devices/widgets/device_tab_bar.dart';
 import 'package:thruwire/features/logcat/logcat_controller.dart';
 import 'package:thruwire/features/logcat/models/log_entry.dart';
 import 'package:thruwire/features/mirroring/capture_service.dart';
+import 'package:thruwire/features/mirroring/mirror_controller.dart';
 import 'package:thruwire/features/mirroring/services/capture_client.dart';
 import 'package:thruwire/features/mirroring/widgets/multi_screen_grid.dart';
 import 'package:thruwire/protocol/messages.dart';
@@ -46,6 +47,7 @@ class MockMatrixCaptureClient implements CaptureClient {
 }
 
 void main() {
+  MirrorController.defaultUseNativeRenderer = false;
   group('Phase 5: Multi-Device Matrix & Tabs Tests', () {
     late LogcatController controller;
 

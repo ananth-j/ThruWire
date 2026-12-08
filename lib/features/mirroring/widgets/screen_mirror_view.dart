@@ -1,10 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../../../src/palette.dart';
 import '../mirror_controller.dart';
+import '../services/native_mirror_session.dart';
+import '../services/scrcpy_protocol.dart';
 import 'scrcpy_install_dialog.dart';
 
 /// Hosts scrcpy's native window in the mirror pane when the platform supports it.
@@ -217,6 +220,140 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
   }
 
   Widget _buildCanvas(AppPalette palette) {
+    return ValueListenableBuilder<NativeMirrorSession?>(
+      valueListenable: widget.controller.nativeSession,
+      builder: (context, session, _) {
+        if (session != null) return _buildNativeCanvas(session, palette);
+        return _buildExternalCanvas(palette);
+      },
+    );
+  }
+
+  /// Device screen rendered inside the app from the native decoder's texture.
+  Widget _buildNativeCanvas(NativeMirrorSession session, AppPalette palette) {
+    return Column(
+      children: [
+        Expanded(
+          child: ValueListenableBuilder<Size?>(
+            valueListenable: session.frameSize,
+            builder: (context, size, _) {
+              final aspect =
+                  size == null || size.isEmpty
+                      ? 9 / 19.5
+                      : size.width / size.height;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: AspectRatio(
+                    aspectRatio: aspect,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: _buildNativeSurface(session),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        _buildNavBar(palette),
+      ],
+    );
+  }
+
+  Widget _buildNativeSurface(NativeMirrorSession session) {
+    return ValueListenableBuilder<int?>(
+      valueListenable: session.textureId,
+      builder: (context, textureId, _) {
+        if (textureId == null) return const SizedBox.expand();
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final canvas = constraints.biggest;
+            int? activePointer;
+            return Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (e) {
+                if (activePointer != null) return;
+                activePointer = e.pointer;
+                widget.controller.sendTouch(
+                  ScrcpyTouchAction.down,
+                  e.localPosition,
+                  canvas,
+                );
+              },
+              onPointerMove: (e) {
+                if (e.pointer != activePointer) return;
+                widget.controller.sendTouch(
+                  ScrcpyTouchAction.move,
+                  e.localPosition,
+                  canvas,
+                );
+              },
+              onPointerUp: (e) {
+                if (e.pointer != activePointer) return;
+                activePointer = null;
+                widget.controller.sendTouch(
+                  ScrcpyTouchAction.up,
+                  e.localPosition,
+                  canvas,
+                );
+              },
+              onPointerCancel: (e) {
+                if (e.pointer != activePointer) return;
+                activePointer = null;
+                widget.controller.sendTouch(
+                  ScrcpyTouchAction.up,
+                  e.localPosition,
+                  canvas,
+                );
+              },
+              onPointerSignal: (signal) {
+                if (signal is! PointerScrollEvent) return;
+                widget.controller.sendScroll(
+                  signal.localPosition,
+                  canvas,
+                  dx: -signal.scrollDelta.dx / 120,
+                  dy: -signal.scrollDelta.dy / 120,
+                );
+              },
+              child: Texture(textureId: textureId),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildNavBar(AppPalette palette) {
+    Widget button(IconData icon, String tooltip, int keycode) => IconButton(
+      tooltip: tooltip,
+      icon: Icon(icon, size: 18),
+      color: palette.dim,
+      onPressed: () => widget.controller.sendKey(keycode),
+    );
+    return Container(
+      height: 38,
+      decoration: BoxDecoration(
+        color: palette.bg,
+        border: Border(top: BorderSide(color: palette.border)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          button(Icons.arrow_back, 'Back', ScrcpyKey.back),
+          button(Icons.circle_outlined, 'Home', ScrcpyKey.home),
+          button(Icons.crop_square, 'Recent apps', ScrcpyKey.appSwitch),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExternalCanvas(AppPalette palette) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(8),

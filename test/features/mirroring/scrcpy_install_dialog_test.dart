@@ -35,6 +35,7 @@ class _FakeClient implements CaptureClient {
 }
 
 void main() {
+  MirrorController.defaultUseNativeRenderer = false;
   group('ScrcpyInstallDialog Widget Tests', () {
     late _FakeClient client;
     late MirrorController controller;

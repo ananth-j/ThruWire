@@ -7,12 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **In-app screen mirroring on macOS**: the device screen now renders inside the mirror pane instead of opening a separate scrcpy window.
+  - `NativeMirrorPlugin.swift` decodes the H.264 stream with VideoToolbox and exposes frames as a Flutter `Texture` (channel `ThruWire/native_mirror`).
+  - `NativeMirrorSession` pushes `scrcpy-server` to the device, opens an adb tunnel, reads the stream and sends touch, scroll and Back/Home/Recents input over scrcpy's control socket. It works with both scrcpy 3.x and 5.x streams (detected automatically).
+  - `ScrcpyResolver.findScrcpyServer()` / `serverVersionFor()` locate the server file and its version (`SCRCPY_SERVER_PATH`, `SCRCPY_SERVER_VERSION` override).
+
+### Changed
+- On macOS the external scrcpy window is no longer used; failures show an error with Retry. Windows and Linux are unchanged.
+
+---
+
 ## [1.0.0] - 2026-11-14
 
 ### Added
 - **Multi-Device Matrix & Per-Device Tabs**:
   - Independent `DeviceTabState` isolating search filters, package filters, and log buffers per serial.
-  - Multi-screen grid mode (2–4 devices) with a strict hard cap of 2 concurrent real-time streams (`kMaxConcurrentStreams = 2`).
+  - Multi-screen grid mode (2–4 devices) with a strict hard cap of 2 concurrent real-time streams (`kMaxConcurrentScrcpyWindows = 2`).
   - Bulk actions: "Screenshot All" (parallel captures across all connected devices) and "Mirror All".
 - **Security Hardening**:
   - Origin validation on WebSocket upgrades and HTTP endpoints protecting against Cross-Site WebSocket Hijacking (CSWSH).
@@ -21,13 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - POSIX shell escaping and control character sanitization in `sendInputText`.
   - Added comprehensive `SECURITY.md` vulnerability reporting policy and threat model documentation.
 - **Real-Time Screen Mirroring & Low-Latency Input**:
-  - Interactive touch canvas with touch and drag event forwarding mapped from widget coordinates to physical device resolution.
-  - Persistent `adb shell` process for sub-millisecond input injection (< 1ms latency).
-  - Android soft-key navigation bar (Back, Home, Recents, Volume Up/Down, Power).
+  - Persistent `adb shell` process behind the bridge `/api/input` endpoint for low-latency input injection.
   - External hardware-accelerated `scrcpy` fallback button (`POST /api/scrcpy/launch`).
   - Automated `scrcpy` discovery via `ScrcpyResolver` with single-click downloading and local runtime configuration (`/api/scrcpy/install`).
   - Windows native window embedding for seamless scrcpy mirror pane integration.
-  - Single-frame memory hygiene with immediate `ui.Image.dispose()` preventing RAM drift.
 - **Screenshot & Hardware Screen Recording**:
   - Native lossless PNG capture (`GET /api/screenshot`) with cross-platform download/saving.
   - Native hardware recording (`POST /api/record/start`, `POST /api/record/stop`) utilizing Android `screenrecord`.

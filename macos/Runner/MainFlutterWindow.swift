@@ -2,6 +2,8 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
+  private var nativeMirror: NativeMirrorPlugin?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -9,6 +11,8 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    nativeMirror = NativeMirrorPlugin(
+      registrar: flutterViewController.registrar(forPlugin: "NativeMirrorPlugin"))
 
     super.awakeFromNib()
   }

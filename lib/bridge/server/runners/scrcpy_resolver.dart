@@ -141,6 +141,74 @@ class ScrcpyResolver {
     return null;
   }
 
+  /// Locates the `scrcpy-server` file shipped with scrcpy. It is pushed to the
+  /// device so ThruWire can render the stream itself, without the scrcpy client.
+  ///
+  /// Checks `SCRCPY_SERVER_PATH`, the directory of the resolved scrcpy binary,
+  /// the ThruWire tools directory and common package-manager share folders.
+  static String? findScrcpyServer() {
+    final env = Platform.environment['SCRCPY_SERVER_PATH'];
+    if (env != null && env.isNotEmpty && File(env).existsSync()) return env;
+
+    final exe = findScrcpyExecutable();
+    if (exe != null && exe.contains(Platform.pathSeparator)) {
+      final sibling = File(
+        '${File(exe).parent.path}${Platform.pathSeparator}scrcpy-server',
+      );
+      if (sibling.existsSync()) return sibling.path;
+    }
+
+    final localDir = getLocalScrcpyDir();
+    if (localDir.existsSync()) {
+      try {
+        for (final ent in localDir.listSync(recursive: true)) {
+          if (ent is File &&
+              ent.path.endsWith('${Platform.pathSeparator}scrcpy-server')) {
+            return ent.path;
+          }
+        }
+      } catch (_) {}
+    }
+
+    for (final p in [
+      '/opt/homebrew/share/scrcpy/scrcpy-server',
+      '/usr/local/share/scrcpy/scrcpy-server',
+      '/usr/share/scrcpy/scrcpy-server',
+    ]) {
+      if (File(p).existsSync()) return p;
+    }
+    return null;
+  }
+
+  /// Version string (e.g. `3.3.4`) the given `scrcpy-server` must be launched
+  /// with. The server refuses to start when this does not match its own build.
+  static String serverVersionFor(String serverPath) {
+    final env = Platform.environment['SCRCPY_SERVER_VERSION'];
+    if (env != null && env.isNotEmpty) return env;
+
+    final versionPattern = RegExp(r'(\d+\.\d+(?:\.\d+)?)');
+
+    final exe = findScrcpyExecutable();
+    if (exe != null) {
+      try {
+        final res = Process.runSync(exe, ['--version']);
+        final match = versionPattern.firstMatch(
+          res.stdout.toString().split('\n').first,
+        );
+        if (res.exitCode == 0 && match != null) return match.group(1)!;
+      } catch (_) {}
+    }
+
+    // Release archives extract to e.g. scrcpy-macos-aarch64-v3.3.4/.
+    for (final dir in [File(serverPath).parent.path]) {
+      final name = dir.split(Platform.pathSeparator).last;
+      final match = RegExp(r'v(\d+\.\d+(?:\.\d+)?)').firstMatch(name);
+      if (match != null) return match.group(1)!;
+    }
+
+    return version.startsWith('v') ? version.substring(1) : version;
+  }
+
   /// Detects whether the current macOS host is running on Apple Silicon (ARM64).
   ///
   /// Uses `uname -m` for a reliable hardware check, with a fallback to

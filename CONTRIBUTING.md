@@ -16,7 +16,7 @@ To build and contribute to ThruWire, you need:
 - [Flutter SDK](https://docs.flutter.dev/get-started/install) (3.7 or higher, 3.24+ recommended)
 - [Dart SDK](https://dart.dev/get-started) (included with Flutter)
 - Android platform-tools (`adb`) installed on your `PATH` or configured via `ANDROID_HOME` or `ADB`.
-- Optional: `scrcpy` in your `PATH` for hardware-accelerated mirroring tests.
+- Optional: `scrcpy` for mirroring (macOS needs its `scrcpy-server` file; Windows and Linux use the `scrcpy` client). The test suite does not need it.
 
 ### Clone and initialize:
 ```bash
@@ -35,7 +35,7 @@ Before making significant changes, please review:
 - [Security Policy](SECURITY.md)
 
 ### Core Rules:
-1. **Dumb Pipe Host**: Never introduce host-side video transcoding (e.g., ffmpeg or OpenCV). Keep host CPU below 2% at idle and below 5% during screen mirroring.
+1. **Dumb Pipe Host**: Never introduce host-side video transcoding (e.g., ffmpeg or OpenCV). Keep host CPU below 2% at idle and below 5% during screen mirroring. The bridge never decodes video. The one exception is the macOS app, which decodes the device's H.264 stream with the OS hardware decoder (VideoToolbox) for in-app mirroring. Do not add software decoding or transcoding.
 2. **Device Isolation**: All state on the bridge and frontend must be isolated by device serial (`DeviceSession`). Never assume a single global device.
 3. **Loopback Only**: Network services must only bind to `127.0.0.1`.
 4. **Clean Code & Zero Warnings**: Code must produce 0 analyzer issues (`flutter analyze --fatal-infos`).
