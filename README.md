@@ -2,8 +2,8 @@
 
 [![Release](https://img.shields.io/github/v/release/ananth-j/ThruWire?color=02569B&label=Release)](https://github.com/ananth-j/ThruWire/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Flutter](https://img.shields.io/badge/Flutter-3.44%2B-02569B?logo=flutter)](https://flutter.dev)
-[![Dart](https://img.shields.io/badge/Dart-3.13%2B-0175C2?logo=dart)](https://dart.dev)
+[![Flutter](https://img.shields.io/badge/Flutter-3.29%2B-02569B?logo=flutter)](https://flutter.dev)
+[![Dart](https://img.shields.io/badge/Dart-3.7%2B-0175C2?logo=dart)](https://dart.dev)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Donate-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/anantharaj)
 
 A modern, performance-first Android companion and `adb logcat` desktop viewer. Built with Flutter and a lightweight Dart bridge server. No Android Studio or heavy IDE required — just `adb`, your device, and `ThruWire`.
@@ -37,8 +37,8 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 
 - **Ultra-Low Host Footprint**: Under 2% idle CPU, under 5% during live screen mirroring, and under 100 MB RAM usage.
 - **High-Throughput Logcat**: Virtualized 60 FPS table with fixed row extents, incremental search, regex matching, PID tracking, and bounded log buffers (3,000 lines on the bridge and 8,000 lines in the UI).
-- **Hardware-Accelerated Screen Mirroring**: Touch-interactive screen mirror with instant tap, swipe, and key forwarding (< 1ms input latency via persistent shell stdin).
-- **Zero-CPU Scrcpy Fallback**: Launch external hardware-decoded `scrcpy` with a single click.
+- **Hardware-Accelerated Screen Mirroring**: Touch-interactive mirror of the device screen. macOS decodes in-app with VideoToolbox and supports tap, drag, scroll and Back/Home/Recents; Windows and Linux use the scrcpy window, which handles its own input.
+- **In-App Screen Mirroring (macOS)**: The device screen renders inside the app window. ThruWire runs `scrcpy-server` on the device and decodes the H.264 stream with VideoToolbox (hardware) into a Flutter texture. Windows hosts scrcpy's window inside the mirror pane, and Linux opens scrcpy in its own window.
 - **Native MP4 Screen Recording**: Initiates on-device hardware `screenrecord`, terminates cleanly with `SIGINT` (`pkill -2 screenrecord`) for fully playable MP4 containers, and pulls directly to disk.
 - **One-Click Screenshots**: Captures lossless PNG screenshots from `screencap -p` and triggers native file saving.
 - **Multi-Device Matrix & Tabs**: Connect 2–4 devices simultaneously with per-device tab isolation, side-by-side grid view, and a strict 2-window concurrency hard cap (`kMaxConcurrentScrcpyWindows = 2`) to prevent host saturation.
@@ -51,20 +51,20 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 | Metric | Target | ThruWire Measured |
 |---|---|---|
 | **Idle CPU (Bridge + App)** | < 2% | **~0.4%** |
-| **Mirroring CPU (15 FPS)** | < 5% | **~3.2%** |
+| **Mirroring CPU (15 FPS)** | < 5% | **~3.2%** (measured with the external scrcpy window; not re-measured for macOS in-app mirroring) |
 | **Memory Footprint** | < 100 MB | **~68 MB** |
-| **Input Latency** | < 50 ms | **< 1 ms** (persistent shell stdin) |
+| **Input Latency** | < 50 ms | **< 1 ms** on the bridge `/api/input` path (persistent shell stdin). The mirror UI does not use that path: macOS sends input over scrcpy's control channel, Windows/Linux through the scrcpy window. Not benchmarked. |
 | **Max Concurrent Mirror Sessions** | 2 Sessions | **2 (Hard-Capped)** |
 
 ---
 
 ## 📦 Prerequisites
 
-1. **Flutter SDK** (3.7+ or 3.24+ recommended)
+1. **Flutter SDK** (3.29+, with Dart 3.7+)
 2. **Android Platform Tools (`adb`)**
    - Automatically discovered from `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or default SDK directories.
 3. Connected Android device with **USB Debugging enabled** or an active Android Virtual Device (AVD).
-4. *(Optional)* **`scrcpy`** installed on your system `PATH` for external hardware-accelerated mirror fallback.
+4. **`scrcpy`** (provides the `scrcpy-server` file for mirroring). Install it from the in-app prompt, or set `SCRCPY_SERVER_PATH` (and `SCRCPY_SERVER_VERSION`) to point at an existing copy. On Windows and Linux the `scrcpy` client is used for the mirror window.
 
 > [!NOTE]
 > **Distribution & Licensing Notice**: ThruWire does not bundle Google's Android SDK platform-tools (`adb`) or `scrcpy` binaries due to Google SDK licensing terms. ThruWire discovers your existing local tools automatically.
@@ -83,6 +83,8 @@ flutter run -d windows    # or macos / linux
 *(Optional) You can also run the bridge independently from the command line:*
 ```bash
 dart run bin/server.dart
+macos/
+└── Runner/NativeMirrorPlugin.swift # VideoToolbox H.264 decoder + Flutter texture for in-app mirroring
 ```
 
 ---
@@ -112,7 +114,7 @@ lib/
 ├── protocol/                  # Typed communication contract (messages & commands)
 ├── features/
 │   ├── logcat/                # Virtualized log table, search, filters & presets
-│   ├── mirroring/             # Live screen canvas, capture toolbar & multi-grid
+│   ├── mirroring/             # In-app mirror renderer (macOS), live screen canvas, capture toolbar & multi-grid
 │   └── devices/               # Device discovery, status & tab bars
 ├── bridge/                    # Bridge server, process runners & session isolation
 bin/
@@ -120,7 +122,7 @@ bin/
 docs/
 ├── ARCHITECTURE.md            # Architectural deep-dive & design patterns
 └── PROTOCOL.md                # WebSocket & HTTP API contract specification
-test/                          # Comprehensive unit & integration test suite (93+ tests)
+test/                          # Comprehensive unit & integration test suite (130 tests)
 ```
 
 ---

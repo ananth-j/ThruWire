@@ -16,7 +16,7 @@ All communication takes place over loopback (`127.0.0.1`).
 | `/api/screenshot` | HTTP GET | Returns raw `image/png` bytes directly from `screencap -p`. | Optional token. |
 | `/api/record/start` | HTTP POST | Initiates native hardware `screenrecord` on the device. | Optional token. |
 | `/api/record/stop` | HTTP POST | Sends SIGINT to screenrecord on device, pulls MP4, cleans up temp file. | Optional token. |
-| `/api/scrcpy/launch`| HTTP POST | Launches the native `scrcpy` client for the selected device. | Optional token. |
+| `/api/scrcpy/launch`| HTTP POST | Launches the native `scrcpy` client for the selected device. | Optional token. Windows/Linux only; macOS mirrors in-app (§8). |
 | `/api/scrcpy/stop` | HTTP POST | Stops the scrcpy process for the selected device. | Optional token. |
 | `/api/scrcpy/status` | HTTP GET | Queries whether scrcpy binary is installed on host with version info. | Optional token. |
 | `/api/scrcpy/install` | HTTP POST | Automatically downloads and installs scrcpy to local user tools directory. | Optional token. |
@@ -167,7 +167,7 @@ Restarts the underlying `adb logcat` process for the specified device.
 ```
 
 ### E. `scrcpy`
-Launches scrcpy for the device. The desktop frontend embeds its native window on Windows.
+Launches scrcpy for the device. The desktop frontend embeds its native window on Windows. Not used on macOS, where mirroring is in-app (see §8).
 ```json
 {
   "cmd": "scrcpy",
@@ -277,7 +277,7 @@ Stops an in-progress hardware screen recording by sending `SIGINT` (`pkill -2 sc
 ---
 
 ### 6.4 External Scrcpy Launch: `POST /api/scrcpy/launch`
-Launches the native `scrcpy` client for the target device. On Windows, ThruWire embeds the native scrcpy window directly into the mirror pane; on macOS and Linux, it launches as a standalone window.
+Launches the native `scrcpy` client for the target device. On Windows, ThruWire embeds the native scrcpy window directly into the mirror pane; on Linux, it launches as a standalone window. macOS does not use this endpoint: the app mirrors in-app by talking to `scrcpy-server` directly (see ARCHITECTURE.md §2.2).
 
 - **Query Parameters**:
   - `serial` *(optional)*: Target device serial.
@@ -310,7 +310,7 @@ Terminates an active scrcpy process instance for the given device.
 - **Success Response**: HTTP `200 OK`
   ```json
   {
-    "status": "stopped"
+    "status": "stopped"  // or "not_running" if no session was active
   }
   ```
 
@@ -324,14 +324,14 @@ Queries the host system to determine if `scrcpy` is available on the `PATH` or i
   {
     "installed": true,
     "path": "C:\\Users\\User\\AppData\\Local\\ThruWire\\tools\\scrcpy\\scrcpy.exe",
-    "version": "v5.0.1"
+    "version": "v5.0.1"  // the release the installer targets, not a detected version
   }
   ```
 
 ---
 
 ### 6.7 Scrcpy Auto-Installer: `POST /api/scrcpy/install`
-Automatically downloads the official pre-built `scrcpy` binary release archive from GitHub, verifies extraction, and configures the executable in the local tools cache (`%LOCALAPPDATA%\ThruWire\tools\scrcpy`).
+Automatically downloads the official pre-built `scrcpy` binary release archive from GitHub, verifies extraction, and configures the executable in the local tools cache (`%LOCALAPPDATA%\ThruWire\tools\scrcpy` on Windows, `~/Library/Application Support/ThruWire/tools/scrcpy` on macOS, `~/.local/share/ThruWire/tools/scrcpy` on Linux).
 
 - **Success Response**: HTTP `200 OK`
   ```json
@@ -345,7 +345,7 @@ Automatically downloads the official pre-built `scrcpy` binary release archive f
 ---
 
 ### 6.8 Shell Input Forwarding: `POST /api/input`
-Injects interactive touch, swipe, key, or text events into the persistent `adb shell` process for sub-millisecond response latency (< 1ms).
+Injects interactive touch, swipe, key, or text events into the persistent `adb shell` process for sub-millisecond response latency (< 1ms). The desktop UI does not call this endpoint: input is handled by the scrcpy window (Windows/Linux) or the in-app scrcpy control channel (macOS).
 
 - **Payload** (JSON body or query parameters):
   - **Tap**: `{"action": "tap", "x": 540, "y": 960, "serial": "emulator-5554"}`
@@ -372,3 +372,45 @@ Injects interactive touch, swipe, key, or text events into the persistent `adb s
 | `403 Forbidden` | Origin Rejected | Browser `Origin:` header check failed (CSWSH defense). |
 | `404 Not Found` | Unknown Endpoint | Requested URI path is not registered on the bridge server. |
 | `500 Internal Error` | Execution Failure | Subprocess failure, ADB communication error, or scrcpy binary missing. |
+
+---
+
+## 8. In-App Mirroring (macOS): `scrcpy-server` Direct Channel
+
+On macOS the app does not use `/api/scrcpy/*` or the bridge for video. `NativeMirrorSession` talks to `scrcpy-server` itself.
+
+### 8.1 Session setup
+
+1. `adb -s <serial> push <scrcpy-server> /data/local/tmp/scrcpy-server.jar`
+
+2. `adb -s <serial> forward tcp:0 localabstract:scrcpy_<scid>` (`scid` is a random 31-bit value; adb prints the chosen local port).
+
+3. `adb -s <serial> shell CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<scid> tunnel_forward=true audio=false control=true video_codec=h264 max_size=1920 video_bit_rate=8000000 send_dummy_byte=true log_level=info`
+
+4. Connect to the forwarded port twice: the first connection is the video socket (the server sends one dummy byte on it), the second is the control socket. `<version>` must equal the server build; it is read from `scrcpy --version`, the install folder name (`...-vX.Y.Z`), or `SCRCPY_SERVER_VERSION`.
+
+The server file is found via `SCRCPY_SERVER_PATH`, the resolved scrcpy binary's folder, or the ThruWire tools directory.
+
+### 8.2 Video stream (big-endian)
+
+After the dummy byte: 64-byte device name, then a stream header, then packets. The layout differs by scrcpy version and is detected from the stream:
+
+| | scrcpy 3.x | scrcpy 5.x |
+|---|---|---|
+| Header | codec(4) width(4) height(4) | codec(4) `0x80000000`(4) width(4) height(4) |
+| Packet header | flags+pts(8) size(4) | flags+pts(8) size(4) |
+| Config flag | bit 63 | bit 62 |
+| Key-frame flag | bit 62 | bit 61 |
+| Resize | not sent | packet with bit 63 set: width(4) height(4), no payload (inferred from the initial header; not observed on a device) |
+
+Payloads are Annex-B H.264 and are forwarded unchanged to the native decoder.
+
+### 8.3 Control messages (client to server)
+
+| Message | Type | Layout |
+|---|---|---|
+| Inject keycode | `0` | action(1) keycode(4) repeat(4) metastate(4) |
+| Inject touch | `2` | action(1) pointerId(8) x(4) y(4) width(2) height(2) pressure(2) actionButton(4) buttons(4) |
+| Inject scroll | `3` | x(4) y(4) width(2) height(2) hscroll(2) vscroll(2) buttons(4) |
+
+Touch and keycode messages were verified against scrcpy 3.3.4 and 5.0.1 on a device; scroll was not. Touch actions: `0` down, `1` up, `2` move. The UI sends Back (4), Home (3) and App Switch (187).

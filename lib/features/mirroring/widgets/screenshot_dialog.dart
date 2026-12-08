@@ -133,7 +133,11 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                           color: palette.accent.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(9),
                         ),
-                        child: Icon(Icons.photo_camera_outlined, size: 19, color: palette.accent),
+                        child: Icon(
+                          Icons.photo_camera_outlined,
+                          size: 19,
+                          color: palette.accent,
+                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -141,19 +145,44 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text('Screenshot', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: palette.text)),
+                            Text(
+                              'Screenshot',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: palette.text,
+                              ),
+                            ),
                             if (widget.serial != null)
                               Padding(
                                 padding: const EdgeInsets.only(top: 2),
-                                child: Text(widget.serial!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: palette.dim)),
+                                child: Text(
+                                  widget.serial!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: palette.dim,
+                                  ),
+                                ),
                               ),
                           ],
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                        decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(6), border: Border.all(color: palette.border)),
-                        child: Text('${(widget.bytes.lengthInBytes / 1024).toStringAsFixed(1)} KB', style: TextStyle(fontSize: 11, color: palette.dim)),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.panel,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Text(
+                          '${(widget.bytes.lengthInBytes / 1024).toStringAsFixed(1)} KB',
+                          style: TextStyle(fontSize: 11, color: palette.dim),
+                        ),
                       ),
                       const SizedBox(width: 10),
                       IconButton(
@@ -177,8 +206,16 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                       decoration: BoxDecoration(
                         color: Colors.black,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: palette.border.withValues(alpha: 0.8)),
-                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 18, offset: const Offset(0, 8))],
+                        border: Border.all(
+                          color: palette.border.withValues(alpha: 0.8),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.25),
+                            blurRadius: 18,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(7),
@@ -228,7 +265,10 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                         style: OutlinedButton.styleFrom(
                           foregroundColor: palette.text,
                           side: BorderSide(color: palette.border),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
                         ),
                         onPressed: () => Navigator.of(context).pop(),
                         child: const Text('Close'),
@@ -237,57 +277,65 @@ class _ScreenshotDialogState extends State<ScreenshotDialog> {
                         Padding(
                           padding: const EdgeInsets.only(left: 8),
                           child: Tooltip(
-                          message: 'Copy to Clipboard (Ctrl+C)',
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor:
-                                  _copied ? palette.accent : palette.text,
-                              side: BorderSide(
-                                color:
-                                    _copied ? palette.accent : palette.border,
+                            message: 'Copy to Clipboard (Ctrl+C)',
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor:
+                                    _copied ? palette.accent : palette.text,
+                                side: BorderSide(
+                                  color:
+                                      _copied ? palette.accent : palette.border,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                ),
                               ),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            ),
-                            icon:
-                                _isCopying
-                                    ? SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                              palette.accent,
-                                            ),
+                              icon:
+                                  _isCopying
+                                      ? SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                                palette.accent,
+                                              ),
+                                        ),
+                                      )
+                                      : Icon(
+                                        _copied ? Icons.check : Icons.copy,
+                                        size: 16,
                                       ),
-                                    )
-                                    : Icon(
-                                      _copied ? Icons.check : Icons.copy,
-                                      size: 16,
-                                    ),
-                            label: Text(
-                              _isCopying
-                                  ? 'Copying...'
-                                  : (_copied ? 'Copied!' : 'Copy to Clipboard'),
+                              label: Text(
+                                _isCopying
+                                    ? 'Copying...'
+                                    : (_copied
+                                        ? 'Copied!'
+                                        : 'Copy to Clipboard'),
+                              ),
+                              onPressed: _isCopying ? null : _handleCopy,
                             ),
-                            onPressed: _isCopying ? null : _handleCopy,
-                          ),
                           ),
                         ),
                       Padding(
                         padding: const EdgeInsets.only(left: 8),
                         child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: palette.accent,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        ),
-                        icon: const Icon(Icons.download, size: 16),
-                        label: const Text('Save to Downloads'),
-                        onPressed: () async {
-                          Navigator.of(context).pop();
-                          await widget.onSave(widget.bytes);
-                        },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: palette.accent,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                          ),
+                          icon: const Icon(Icons.download, size: 16),
+                          label: const Text('Save to Downloads'),
+                          onPressed: () async {
+                            Navigator.of(context).pop();
+                            await widget.onSave(widget.bytes);
+                          },
                         ),
                       ),
                     ],
