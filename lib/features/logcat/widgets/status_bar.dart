@@ -18,6 +18,7 @@ class LogcatStatusBar extends StatelessWidget {
     required this.totalCount,
     this.hiddenNoiseCount = 0,
     this.reduceNoise = false,
+    this.connectionNote,
   });
 
   final String connection;
@@ -31,6 +32,9 @@ class LogcatStatusBar extends StatelessWidget {
   final int totalCount;
   final int hiddenNoiseCount;
   final bool reduceNoise;
+
+  /// Optional explanation of an unusual bridge state (fallback port, failure).
+  final String? connectionNote;
 
   @override
   Widget build(BuildContext context) {
@@ -59,6 +63,23 @@ class LogcatStatusBar extends StatelessWidget {
           ),
           const SizedBox(width: 7),
           Text(live ? serverStatus : connection, style: textStyle),
+          if (connectionNote != null) ...[
+            const SizedBox(width: 8),
+            Flexible(
+              child: Tooltip(
+                message: connectionNote!,
+                child: Text(
+                  connectionNote!,
+                  style: textStyle.copyWith(
+                    color: palette.levelColor['W'],
+                    fontStyle: FontStyle.italic,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                ),
+              ),
+            ),
+          ],
           if (activeDevice != null) ...[
             const SizedBox(width: 12),
             Container(width: 1, height: 12, color: palette.border),

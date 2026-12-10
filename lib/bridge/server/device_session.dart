@@ -9,6 +9,15 @@ import 'runners/scrcpy_resolver.dart';
 
 const int kHistorySize = 3000;
 
+/// How long an input command may take before it is reported as failed.
+const Duration kInputAckTimeout = Duration(seconds: 5);
+
+/// Prefix of the marker line the input shell echoes after each command.
+const String kInputAckPrefix = '__thruwire_ack_';
+
+// The prefix is plain [A-Za-z0-9_], so it is safe to splice in unescaped.
+final RegExp _inputAckRe = RegExp('^$kInputAckPrefix(\\d+):(\\d+)\$');
+
 /// Manages all processes, streams, and log history isolated to a single device.
 class DeviceSession {
   DeviceSession({
@@ -16,10 +25,12 @@ class DeviceSession {
     required this.adbPath,
     this.processRunner = const RealProcessRunner(),
     this.filterOnBridge = false,
+    this.inputAckTimeout = kInputAckTimeout,
     this.onStatusChange,
     this.onSystemMessage,
     this.onNewEntry,
-  }) {
+    bool? isWindows,
+  }) : _isWindows = isWindows ?? Platform.isWindows {
     if (!isValidSerial(serial)) {
       throw ArgumentError('Invalid device serial format: $serial');
     }
@@ -37,9 +48,16 @@ class DeviceSession {
   final String adbPath;
   final ProcessRunner processRunner;
 
+  /// Whether the host is Windows. Injectable so tests can cover the Windows
+  /// stop path on any OS.
+  final bool _isWindows;
+
   /// When false (default), all device log lines are streamed and enriched with
   /// resolved package names so multiple client tabs can filter independently.
   final bool filterOnBridge;
+
+  /// How long an input command may take before it is reported as failed.
+  final Duration inputAckTimeout;
 
   final void Function(String status)? onStatusChange;
   final void Function(String text)? onSystemMessage;
@@ -50,6 +68,11 @@ class DeviceSession {
   Process? _recordProcess;
   Process? _inputShellProcess;
   IOSink? _inputStdin;
+  Future<void>? _inputShellStarting;
+  Future<void> _inputQueueTail = Future<void>.value();
+  StreamSubscription<String>? _inputStdoutSub;
+  int _inputAckSeq = 0;
+  final Map<int, Completer<bool>> _pendingInputAcks = {};
 
   String? _packageFilter;
   int? _appPid;
@@ -337,6 +360,10 @@ class DeviceSession {
 
   /// Local MP4 path when scrcpy --record is used (output goes directly to host).
   String? _scrcpyLocalRecordPath;
+
+  /// PIDs of the scrcpy server processes on the device that belong to the
+  /// current scrcpy recording (and not to a mirror the user may have open).
+  Set<String> _scrcpyRecordServerPids = {};
   String? _recordingStartError;
 
   DateTime? get recordingStartedAt => _recordingStartedAt;
@@ -345,7 +372,7 @@ class DeviceSession {
   /// Starts screen recording. First tries the native Android [screenrecord] command.
   /// If the process crashes within 2 seconds (common on Realme/OPPO Android 14 devices
   /// where the screenrecord binary segfaults), automatically retries using
-  /// [scrcpy --no-display --record], which uses a different capture path.
+  /// [scrcpy -N --record], which uses a different capture path.
   Future<bool> startRecording({int bitRate = 6000000}) async {
     if (_isDisposed || _recordProcess != null) return false;
 
@@ -414,11 +441,11 @@ class DeviceSession {
       await processRunner.run(adbPath, ['-s', serial, 'shell', 'rm', '-f', remotePath]);
     } catch (_) {}
 
-    // --- Attempt 2: scrcpy --no-display --record (bypasses screenrecord binary) ---
+    // --- Attempt 2: scrcpy -N --record (bypasses screenrecord binary) ---
     return _startScrcpyRecord(sanitizedSerial, timestamp, bitRate);
   }
 
-  /// Falls back to recording via [scrcpy --no-display --record].
+  /// Falls back to recording via [scrcpy -N --record].
   /// The MP4 is written directly to the host's temp directory.
   Future<bool> _startScrcpyRecord(
     String sanitizedSerial,
@@ -437,11 +464,16 @@ class DeviceSession {
         '${Directory.systemTemp.path}${Platform.pathSeparator}'
         'thruwire_${sanitizedSerial}_$timestamp.mp4';
 
+    // Servers already on the device (e.g. a mirror session) are not ours.
+    final serversBefore = await _scrcpyServerPids();
+
     try {
       final p = await processRunner.start(scrcpyExe, [
         '-s',
         serial,
-        '--no-display',
+        // `--no-display` was removed in scrcpy 5.x (renamed `--no-playback`
+        // in 3.0); `-N` is the short form that works on every version.
+        '-N',
         '--record',
         localPath,
         '--video-bit-rate',
@@ -461,6 +493,9 @@ class DeviceSession {
       _recordingStartedAt = DateTime.now();
       _usingScrcpyRecord = true;
       _scrcpyLocalRecordPath = localPath;
+      // The new server(s) that appeared since we launched scrcpy are ours.
+      _scrcpyRecordServerPids =
+          (await _scrcpyServerPids()).difference(serversBefore);
       _system('Recording started via scrcpy --record ($localPath)');
 
       unawaited(
@@ -473,6 +508,82 @@ class DeviceSession {
     } catch (e) {
       _recordingStartError = 'Could not launch scrcpy recording: $e';
       _system('scrcpy --record failed: $e');
+      return false;
+    }
+  }
+
+  /// Stops the scrcpy recording client so it finalises the MP4.
+  ///
+  /// macOS / Linux: SIGINT makes scrcpy stop recording and exit cleanly.
+  /// Windows: Dart's [Process.kill] ignores the signal and hard-terminates the
+  /// process, which leaves an MP4 with no moov atom. scrcpy also does not read
+  /// stdin. So instead the scrcpy *server* on the device is killed: the client
+  /// sees the stream end, finalises the file and exits by itself (with a
+  /// non-zero code, which is expected here). This is also the fallback when
+  /// SIGINT does not stop scrcpy in time.
+  Future<void> _stopScrcpyRecordProcess(
+    Process p,
+    Set<String> serverPids,
+  ) async {
+    const grace = Duration(seconds: 8);
+
+    if (!_isWindows) {
+      try { p.kill(ProcessSignal.sigint); } catch (_) {}
+      if (await _processExitCodeWithin(p, grace) != null) return;
+    }
+
+    if (await _killScrcpyServers(serverPids)) {
+      if (await _processExitCodeWithin(p, grace) != null) return;
+    }
+
+    _system(
+      'scrcpy did not stop cleanly; force-killing it. '
+      'The recording will probably be unplayable.',
+    );
+    try { p.kill(); } catch (_) {}
+  }
+
+  /// PIDs of every scrcpy server process currently running on the device.
+  ///
+  /// The `[S]` keeps `pgrep -f` from matching its own command line.
+  Future<Set<String>> _scrcpyServerPids() async {
+    try {
+      final res = await processRunner.run(adbPath, [
+        '-s',
+        serial,
+        'shell',
+        'pgrep',
+        '-f',
+        'com.genymobile.scrcpy.[S]erver',
+      ]);
+      if (res.exitCode != 0 || res.stdout is! String) return {};
+      return RegExp(r'\d+')
+          .allMatches(res.stdout as String)
+          .map((m) => m.group(0)!)
+          .toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Kills this recording's scrcpy server process(es) on the device, leaving
+  /// any other scrcpy session (e.g. a mirror) untouched. Returns whether a
+  /// kill was sent.
+  Future<bool> _killScrcpyServers(Set<String> serverPids) async {
+    // Only PIDs that are still scrcpy servers, in case a PID was reused.
+    final targets = serverPids.intersection(await _scrcpyServerPids());
+    if (targets.isEmpty) return false;
+    try {
+      // PIDs come from \d+ matches only, so they are safe as arguments.
+      final res = await processRunner.run(adbPath, [
+        '-s',
+        serial,
+        'shell',
+        'kill',
+        ...targets,
+      ]);
+      return res.exitCode == 0;
+    } catch (_) {
       return false;
     }
   }
@@ -494,25 +605,19 @@ class DeviceSession {
     final remotePath = _currentRecordingDevicePath;
     final localPath = _scrcpyLocalRecordPath;
     final usingScrcpy = _usingScrcpyRecord;
+    final serverPids = _scrcpyRecordServerPids;
 
     _recordLimitTimer?.cancel();
     _recordingStartedAt = null;
     _usingScrcpyRecord = false;
     _scrcpyLocalRecordPath = null;
+    _scrcpyRecordServerPids = {};
 
     if (usingScrcpy) {
-      // scrcpy records directly to [localPath] on the host.
-      // Kill scrcpy gracefully so it finalises the MP4 moov atom.
-      if (p != null) {
-        try { p.kill(ProcessSignal.sigint); } catch (_) {
-          try { p.kill(); } catch (_) {}
-        }
-        try {
-          await p.exitCode.timeout(const Duration(seconds: 8));
-        } catch (_) {
-          try { p.kill(); } catch (_) {}
-        }
-      }
+      // scrcpy records directly to [localPath] on the host. It must exit on
+      // its own so it can write the MP4 moov atom; a hard kill leaves an
+      // unplayable file.
+      if (p != null) await _stopScrcpyRecordProcess(p, serverPids);
       _recordProcess = null;
       _currentRecordingDevicePath = null;
 
@@ -676,38 +781,143 @@ class DeviceSession {
       bytes[2] == 0x4E && // N
       bytes[3] == 0x47;   // G
 
-  Future<void> _ensureInputShell() async {
+  /// Starts the persistent `adb shell` used for input injection, if needed.
+  ///
+  /// Concurrent callers share one in-flight start, so simultaneous requests
+  /// cannot each spawn (and leak) their own shell.
+  Future<void> _ensureInputShell() {
+    if (_isDisposed || _inputShellProcess != null) return Future.value();
+    return _inputShellStarting ??= _startInputShell().whenComplete(
+      () => _inputShellStarting = null,
+    );
+  }
+
+  Future<void> _startInputShell() async {
     if (_isDisposed) return;
-    if (_inputShellProcess == null) {
-      try {
-        final p = await processRunner.start(adbPath, ['-s', serial, 'shell']);
-        _inputShellProcess = p;
-        _inputStdin = p.stdin;
-        unawaited(
-          p.exitCode.then((_) {
-            if (_inputShellProcess == p) {
-              _inputShellProcess = null;
-              _inputStdin = null;
-            }
-          }),
-        );
-      } catch (e) {
-        _system('Failed to start input shell: $e');
-      }
+    try {
+      final p = await processRunner.start(adbPath, ['-s', serial, 'shell']);
+      _inputShellProcess = p;
+      _inputStdin = p.stdin;
+
+      // A shell that dies (device unplugged, adb server killed) closes stdin
+      // with an error. Nobody else observes `done`, so swallow it here instead
+      // of letting it surface as an uncaught async error.
+      unawaited(p.stdin.done.catchError((Object _) {}));
+
+      _inputStdoutSub = p.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen(_onInputShellLine, onError: (Object _) {});
+      // Drain stderr so a chatty shell can never block on a full pipe.
+      unawaited(p.stderr.drain<void>().catchError((Object _) {}));
+
+      unawaited(
+        p.exitCode.then((_) {
+          if (_inputShellProcess == p) _resetInputShell();
+        }),
+      );
+    } catch (e) {
+      _system('Failed to start input shell: $e');
     }
   }
 
-  /// Sends a tap event to the device at (x, y) using persistent shell stdin.
-  Future<bool> sendInputTap(int x, int y) async {
+  /// Tears down the input shell and fails every command still awaiting an ack.
+  void _resetInputShell() {
+    final p = _inputShellProcess;
+    _inputShellProcess = null;
+    _inputStdin = null;
+    _inputStdoutSub?.cancel();
+    _inputStdoutSub = null;
+
+    if (p != null) {
+      try {
+        p.kill();
+      } catch (_) {}
+    }
+
+    final pending = _pendingInputAcks.values.toList();
+    _pendingInputAcks.clear();
+    for (final ack in pending) {
+      if (!ack.isCompleted) ack.complete(false);
+    }
+  }
+
+  /// Handles one stdout line from the input shell, resolving the matching ack.
+  void _onInputShellLine(String line) {
+    final m = _inputAckRe.firstMatch(line.trim());
+    if (m == null) return;
+    final ack = _pendingInputAcks.remove(int.parse(m.group(1)!));
+    if (ack != null && !ack.isCompleted) ack.complete(m.group(2) == '0');
+  }
+
+  /// Runs [command] in the persistent shell and completes with whether it
+  /// *finished without a shell-level error on the device*.
+  ///
+  /// Writing to stdin only proves the bytes were queued, so each command is
+  /// followed by `echo "<token>:$?"`. The shell runs commands in order, so
+  /// that echo is printed once [command] has finished and carries its exit
+  /// status. Resolves `false` if the shell is unavailable, dies, or does not
+  /// answer within [inputAckTimeout] (plus [extraTimeout]).
+  ///
+  /// Note this is the exit status of Android's `input` tool, which reports 0
+  /// for some rejected arguments, so `true` means "ran to completion", not
+  /// "the app received the event".
+  ///
+  /// Commands run strictly one at a time. Each real `input` call costs
+  /// roughly a second (it starts a new `app_process`), so if every caller's
+  /// timeout started when it was *queued*, a burst of a handful of commands
+  /// would time out while merely waiting its turn, and every timeout resets
+  /// the shell and discards what was queued behind it. Queueing here makes
+  /// the timeout apply to the command actually in flight.
+  Future<bool> _runInput(
+    String command, {
+    Duration extraTimeout = Duration.zero,
+  }) {
+    final previous = _inputQueueTail;
+    final finished = Completer<void>();
+    _inputQueueTail = finished.future;
+    return previous
+        .then((_) => _runInputNow(command, extraTimeout))
+        .whenComplete(finished.complete);
+  }
+
+  Future<bool> _runInputNow(String command, Duration extraTimeout) async {
+    if (_isDisposed) return false;
     await _ensureInputShell();
     final stdin = _inputStdin;
-    if (stdin != null) {
-      stdin.writeln('input tap $x $y');
+    if (stdin == null) return false;
+
+    final id = ++_inputAckSeq;
+    final ack = Completer<bool>();
+    _pendingInputAcks[id] = ack;
+
+    try {
+      stdin.writeln(command);
+      stdin.writeln('echo "$kInputAckPrefix$id:\$?"');
       await stdin.flush();
-      return true;
+    } catch (e) {
+      _pendingInputAcks.remove(id);
+      _system('Input write failed: $e');
+      _resetInputShell();
+      return false;
     }
-    return false;
+
+    return ack.future.timeout(
+      inputAckTimeout + extraTimeout,
+      onTimeout: () {
+        _system('Input command timed out: $command');
+        // The shell is wedged or the device stopped responding; start fresh
+        // next time rather than queueing behind it.
+        _resetInputShell();
+        return false;
+      },
+    );
   }
+
+  /// Sends a tap event to the device at (x, y).
+  ///
+  /// Returns true only if the command ran and exited 0 on the device.
+  Future<bool> sendInputTap(int x, int y) => _runInput('input tap $x $y');
 
   /// Sends a swipe/drag event from (x1, y1) to (x2, y2) over [durationMs].
   Future<bool> sendInputSwipe(
@@ -716,28 +926,14 @@ class DeviceSession {
     int x2,
     int y2, [
     int durationMs = 300,
-  ]) async {
-    await _ensureInputShell();
-    final stdin = _inputStdin;
-    if (stdin != null) {
-      stdin.writeln('input swipe $x1 $y1 $x2 $y2 $durationMs');
-      await stdin.flush();
-      return true;
-    }
-    return false;
-  }
+  ]) => _runInput(
+    'input swipe $x1 $y1 $x2 $y2 $durationMs',
+    extraTimeout: Duration(milliseconds: durationMs),
+  );
 
   /// Sends an Android keycode (e.g. 4 for Back, 3 for Home, 187 for App Switcher).
-  Future<bool> sendInputKey(int keyCode) async {
-    await _ensureInputShell();
-    final stdin = _inputStdin;
-    if (stdin != null) {
-      stdin.writeln('input keyevent $keyCode');
-      await stdin.flush();
-      return true;
-    }
-    return false;
-  }
+  Future<bool> sendInputKey(int keyCode) =>
+      _runInput('input keyevent $keyCode');
 
   /// Sends raw text input to the active focused field with sanitization
   /// against shell injection.
@@ -746,18 +942,11 @@ class DeviceSession {
     final cleaned = text.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
     if (cleaned.isEmpty) return false;
 
-    await _ensureInputShell();
-    final stdin = _inputStdin;
-    if (stdin != null) {
-      // Encode spaces as %s for Android input command
-      final spaceEncoded = cleaned.replaceAll(' ', '%s');
-      // POSIX shell escape: wrap in single quotes and replace ' with '\''
-      final escaped = spaceEncoded.replaceAll("'", r"'\''");
-      stdin.writeln("input text '$escaped'");
-      await stdin.flush();
-      return true;
-    }
-    return false;
+    // Encode spaces as %s for Android input command
+    final spaceEncoded = cleaned.replaceAll(' ', '%s');
+    // POSIX shell escape: wrap in single quotes and replace ' with '\''
+    final escaped = spaceEncoded.replaceAll("'", r"'\''");
+    return _runInput("input text '$escaped'");
   }
 
   /// Launches an external scrcpy window for this device serial with zero host CPU cost.
@@ -827,14 +1016,7 @@ class DeviceSession {
     await stopLogcat();
     await stopScrcpy();
 
-    final inputP = _inputShellProcess;
-    _inputShellProcess = null;
-    _inputStdin = null;
-    if (inputP != null) {
-      try {
-        inputP.kill();
-      } catch (_) {}
-    }
+    _resetInputShell();
 
     final recordP = _recordProcess;
     _recordProcess = null;

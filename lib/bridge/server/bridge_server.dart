@@ -9,6 +9,13 @@ import 'runners/adb_tracker.dart';
 import 'runners/process_runner.dart';
 import 'runners/scrcpy_resolver.dart';
 
+/// Version reported in the WebSocket handshake and by `GET /api/health`.
+const String kServerVersion = '1.0.0';
+
+/// Identifies a ThruWire bridge in `GET /api/health`, so clients can tell it
+/// apart from any other program that happens to hold the same port.
+const String kBridgeAppId = 'thruwire-bridge';
+
 const Duration kFlushInterval = Duration(milliseconds: 100);
 const Duration kPidPollInterval = Duration(seconds: 2);
 
@@ -145,6 +152,10 @@ class LogcatBridgeServer {
 
   Map<String, DeviceSession> get sessions => Map.unmodifiable(_sessions);
   String? get activeSerial => _activeSerial();
+
+  /// The port actually bound. Differs from [port] only when [port] is 0
+  /// (let the OS pick a free one). Falls back to [port] before [start].
+  int get boundPort => _server?.port ?? port;
   List<AdbDeviceEntry> get devices => _tracker?.devices ?? const [];
 
   /// Attempts to bind to loopback (127.0.0.1) and start the bridge server.
@@ -262,6 +273,8 @@ class LogcatBridgeServer {
             WebSocketTransformer.isUpgradeRequest(req)) {
           final socket = await WebSocketTransformer.upgrade(req);
           _onClient(socket);
+        } else if (req.uri.path == '/api/health') {
+          await _handleHealth(req);
         } else if (req.uri.path == '/api/scrcpy/launch') {
           await _handleScrcpyLaunch(req);
         } else if (req.uri.path == '/api/scrcpy/stop') {
@@ -271,7 +284,11 @@ class LogcatBridgeServer {
         } else if (req.uri.path == '/api/scrcpy/install') {
           await _handleScrcpyInstall(req);
         } else if (req.uri.path == '/api/input') {
-          await _handleInput(req);
+          // Not awaited: this waits for the device to run the command, which
+          // takes about a second on real hardware. Every other handler is
+          // awaited inline, so awaiting this one too would stall all other
+          // requests, including WebSocket upgrades, behind each input call.
+          unawaited(_handleInputSafely(req));
         } else if (req.uri.path == '/api/screenshot') {
           await _handleScreenshot(req);
         } else if (req.uri.path == '/api/record/start') {
@@ -394,6 +411,70 @@ class LogcatBridgeServer {
     return authorized.isEmpty ? null : authorized.first.serial;
   }
 
+  /// The tracker's entry for [serial], or null if adb does not list it.
+  AdbDeviceEntry? _listedDevice(String serial) {
+    for (final d in devices) {
+      if (d.serial == serial) return d;
+    }
+    return null;
+  }
+
+  /// True only for a device adb currently lists in the `device` (authorized)
+  /// state. This is the serial whitelist: a well-formed serial is not enough,
+  /// because anything that passes the regex could otherwise spawn a session
+  /// (and `adb` processes) for a device that does not exist.
+  bool _isKnownDevice(String serial) =>
+      _listedDevice(serial)?.isAuthorized ?? false;
+
+  /// Resolves the target serial of an HTTP request (explicit value, `serial`
+  /// query parameter, then the active device).
+  ///
+  /// On any problem the error response is written and closed here and null is
+  /// returned, so callers just `if (serial == null) return;`:
+  ///  * 400: missing serial or malformed serial (flag/shell injection guard)
+  ///  * 404: well-formed but not a device adb knows about
+  ///  * 409: known, but unauthorized/offline and so unusable
+  ///
+  /// Endpoints that only wind down an existing session (stop recording, stop
+  /// scrcpy) pass `requireKnownDevice: false`: they must still work right
+  /// after a device is unplugged, and they cannot create sessions anyway.
+  Future<String?> _resolveSerial(
+    HttpRequest req, {
+    String? explicitSerial,
+    bool requireKnownDevice = true,
+  }) async {
+    final serial =
+        explicitSerial ?? req.uri.queryParameters['serial'] ?? _activeSerial();
+
+    int? failure;
+    String message = '';
+    if (serial == null) {
+      failure = HttpStatus.badRequest;
+      message = 'No active device serial provided';
+    } else if (!DeviceSession.isValidSerial(serial)) {
+      failure = HttpStatus.badRequest;
+      message = 'Invalid device serial format';
+    } else if (requireKnownDevice) {
+      final listed = _listedDevice(serial);
+      if (listed == null) {
+        failure = HttpStatus.notFound;
+        message = 'Unknown device: $serial';
+      } else if (!listed.isAuthorized) {
+        failure = HttpStatus.conflict;
+        message = 'Device $serial is not ready (state: ${listed.state})';
+      }
+    }
+
+    if (failure == null) return serial;
+
+    req.response
+      ..statusCode = failure
+      ..headers.contentType = ContentType.text
+      ..write(message);
+    await req.response.close();
+    return null;
+  }
+
   Future<void> _resolveActivePids() async {
     final active = _activeSerial();
     final activeSession = active != null ? _sessions[active] : null;
@@ -436,7 +517,7 @@ class LogcatBridgeServer {
       jsonEncode({
         'type': 'handshake',
         'protocolVersion': kProtocolVersion,
-        'serverVersion': '1.0.0',
+        'serverVersion': kServerVersion,
       }),
     );
 
@@ -473,6 +554,19 @@ class LogcatBridgeServer {
     final targetSerial = (cmd['serial'] as String?)?.trim() ?? _activeSerial();
     if (targetSerial != null && !DeviceSession.isValidSerial(targetSerial)) {
       _log('[bridge] Command rejected: invalid serial format "$targetSerial"');
+      return;
+    }
+
+    // Commands below that act on a device would otherwise create a session
+    // (and spawn adb) for whatever serial the client names.
+    const deviceCommands = {'filter', 'clear', 'restart', 'scrcpy', 'input'};
+    if (deviceCommands.contains(cmd['cmd']) &&
+        targetSerial != null &&
+        !_isKnownDevice(targetSerial)) {
+      _log(
+        '[bridge] Command "${cmd['cmd']}" rejected: "$targetSerial" is not a '
+        'connected, authorized device',
+      );
       return;
     }
 
@@ -545,11 +639,12 @@ class LogcatBridgeServer {
         if (targetSerial != null) {
           final session = _getOrCreateSession(targetSerial);
           final action = cmd['action'] as String?;
+          bool? ok;
           switch (action) {
             case 'tap':
               final x = (cmd['x'] as num?)?.toInt();
               final y = (cmd['y'] as num?)?.toInt();
-              if (x != null && y != null) await session.sendInputTap(x, y);
+              if (x != null && y != null) ok = await session.sendInputTap(x, y);
               break;
             case 'swipe':
               final x1 = (cmd['x1'] as num?)?.toInt();
@@ -558,17 +653,20 @@ class LogcatBridgeServer {
               final y2 = (cmd['y2'] as num?)?.toInt();
               final d = (cmd['durationMs'] as num?)?.toInt() ?? 300;
               if (x1 != null && y1 != null && x2 != null && y2 != null) {
-                await session.sendInputSwipe(x1, y1, x2, y2, d);
+                ok = await session.sendInputSwipe(x1, y1, x2, y2, d);
               }
               break;
             case 'key':
               final keyCode = (cmd['keyCode'] as num?)?.toInt();
-              if (keyCode != null) await session.sendInputKey(keyCode);
+              if (keyCode != null) ok = await session.sendInputKey(keyCode);
               break;
             case 'text':
               final text = cmd['text'] as String?;
-              if (text != null) await session.sendInputText(text);
+              if (text != null) ok = await session.sendInputText(text);
               break;
+          }
+          if (ok == false) {
+            _log('[bridge] input "$action" failed on $targetSerial');
           }
         }
         break;
@@ -606,24 +704,26 @@ class LogcatBridgeServer {
     }
   }
 
+  /// Lets a client confirm that whatever answers on this port is a ThruWire
+  /// bridge before it commits to using it. Subject to the same Origin and
+  /// token checks as every other endpoint.
+  Future<void> _handleHealth(HttpRequest req) async {
+    req.response.headers.contentType = ContentType.json;
+    req.response.write(
+      jsonEncode({
+        'app': kBridgeAppId,
+        'protocolVersion': kProtocolVersion,
+        'serverVersion': kServerVersion,
+      }),
+    );
+    await req.response.close();
+  }
+
   // ---------------------------------------------------------------- Screenshot & Recording
 
   Future<void> _handleScreenshot(HttpRequest req) async {
-    final serial = req.uri.queryParameters['serial'] ?? _activeSerial();
-    if (serial == null) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('No active device serial provided');
-      await req.response.close();
-      return;
-    }
-    if (!DeviceSession.isValidSerial(serial)) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('Invalid device serial format: $serial');
-      await req.response.close();
-      return;
-    }
+    final serial = await _resolveSerial(req);
+    if (serial == null) return;
 
     try {
       // Delegate to DeviceSession which handles Windows exec-out CRLF corruption
@@ -650,21 +750,8 @@ class LogcatBridgeServer {
   }
 
   Future<void> _handleRecordStart(HttpRequest req) async {
-    final serial = req.uri.queryParameters['serial'] ?? _activeSerial();
-    if (serial == null) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('No active device serial provided');
-      await req.response.close();
-      return;
-    }
-    if (!DeviceSession.isValidSerial(serial)) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('Invalid device serial format: $serial');
-      await req.response.close();
-      return;
-    }
+    final serial = await _resolveSerial(req);
+    if (serial == null) return;
 
     final session = _getOrCreateSession(serial);
     final bitRate =
@@ -695,21 +782,8 @@ class LogcatBridgeServer {
   }
 
   Future<void> _handleRecordStop(HttpRequest req) async {
-    final serial = req.uri.queryParameters['serial'] ?? _activeSerial();
-    if (serial == null) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('No active device serial provided');
-      await req.response.close();
-      return;
-    }
-    if (!DeviceSession.isValidSerial(serial)) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('Invalid device serial format: $serial');
-      await req.response.close();
-      return;
-    }
+    final serial = await _resolveSerial(req, requireKnownDevice: false);
+    if (serial == null) return;
 
     final session = _sessions[serial];
     if (session == null || !session.isRecording) {
@@ -739,21 +813,8 @@ class LogcatBridgeServer {
   }
 
   Future<void> _handleScrcpyLaunch(HttpRequest req) async {
-    final serial = req.uri.queryParameters['serial'] ?? _activeSerial();
-    if (serial == null) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('No active device serial provided');
-      await req.response.close();
-      return;
-    }
-    if (!DeviceSession.isValidSerial(serial)) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('Invalid device serial format: $serial');
-      await req.response.close();
-      return;
-    }
+    final serial = await _resolveSerial(req);
+    if (serial == null) return;
 
     final session = _getOrCreateSession(serial);
     final result = await session.launchScrcpy();
@@ -779,14 +840,8 @@ class LogcatBridgeServer {
   }
 
   Future<void> _handleScrcpyStop(HttpRequest req) async {
-    final serial = req.uri.queryParameters['serial'] ?? _activeSerial();
-    if (serial == null || !DeviceSession.isValidSerial(serial)) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('Invalid or missing device serial provided');
-      await req.response.close();
-      return;
-    }
+    final serial = await _resolveSerial(req, requireKnownDevice: false);
+    if (serial == null) return;
 
     final stopped = await _sessions[serial]?.stopScrcpy() ?? false;
     req.response.headers.contentType = ContentType.json;
@@ -808,6 +863,21 @@ class LogcatBridgeServer {
     await req.response.close();
   }
 
+  /// Runs [_handleInput] outside the accept loop. An exception here must
+  /// answer this one request, not escape and end up in the loop's catch-all,
+  /// which treats any error as "server closed" and stops serving.
+  Future<void> _handleInputSafely(HttpRequest req) async {
+    try {
+      await _handleInput(req);
+    } catch (e) {
+      _log('[bridge] /api/input failed: $e');
+      try {
+        req.response.statusCode = HttpStatus.internalServerError;
+        await req.response.close();
+      } catch (_) {}
+    }
+  }
+
   Future<void> _handleInput(HttpRequest req) async {
     Map<String, dynamic> data = {};
     if (req.method == 'POST') {
@@ -819,29 +889,19 @@ class LogcatBridgeServer {
       } catch (_) {}
     }
 
-    final serial =
-        data['serial']?.toString() ??
-        req.uri.queryParameters['serial'] ??
-        _activeSerial();
-    if (serial == null) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('No active device serial provided');
-      await req.response.close();
-      return;
-    }
-    if (!DeviceSession.isValidSerial(serial)) {
-      req.response
-        ..statusCode = HttpStatus.badRequest
-        ..write('Invalid device serial format: $serial');
-      await req.response.close();
-      return;
-    }
+    final serial = await _resolveSerial(
+      req,
+      explicitSerial: data['serial']?.toString(),
+    );
+    if (serial == null) return;
 
     final session = _getOrCreateSession(serial);
     final action =
         data['action']?.toString() ?? req.uri.queryParameters['action'];
     bool success = false;
+    // True once a command was actually dispatched to the device (as opposed to
+    // the request being rejected for missing/invalid parameters).
+    bool attempted = false;
 
     switch (action) {
       case 'tap':
@@ -852,6 +912,7 @@ class LogcatBridgeServer {
             (data['y'] as num?)?.toInt() ??
             int.tryParse(req.uri.queryParameters['y'] ?? '');
         if (x != null && y != null) {
+          attempted = true;
           success = await session.sendInputTap(x, y);
         }
         break;
@@ -873,6 +934,7 @@ class LogcatBridgeServer {
             int.tryParse(req.uri.queryParameters['durationMs'] ?? '') ??
             300;
         if (x1 != null && y1 != null && x2 != null && y2 != null) {
+          attempted = true;
           success = await session.sendInputSwipe(x1, y1, x2, y2, duration);
         }
         break;
@@ -881,6 +943,7 @@ class LogcatBridgeServer {
             (data['keyCode'] as num?)?.toInt() ??
             int.tryParse(req.uri.queryParameters['keyCode'] ?? '');
         if (keyCode != null) {
+          attempted = true;
           success = await session.sendInputKey(keyCode);
         }
         break;
@@ -888,6 +951,7 @@ class LogcatBridgeServer {
         final text =
             data['text']?.toString() ?? req.uri.queryParameters['text'];
         if (text != null) {
+          attempted = true;
           success = await session.sendInputText(text);
         }
         break;
@@ -899,9 +963,23 @@ class LogcatBridgeServer {
         return;
     }
 
+    // Only report ok when the command ran and exited 0 on the device. A
+    // failure is a failure at the HTTP level too, not a 200 with an error body.
     req.response.headers.contentType = ContentType.json;
+    if (!success) {
+      req.response.statusCode =
+          attempted ? HttpStatus.internalServerError : HttpStatus.badRequest;
+    }
     req.response.write(
-      jsonEncode({'status': success ? 'ok' : 'error', 'action': action}),
+      jsonEncode({
+        'status': success ? 'ok' : 'error',
+        'action': action,
+        if (!success)
+          'message':
+              attempted
+                  ? 'Command did not complete successfully on the device'
+                  : 'Missing or invalid parameters for action "$action"',
+      }),
     );
     await req.response.close();
   }

@@ -2,13 +2,26 @@
 // batches of structured entries to any connected WebSocket client.
 //
 //   dart run bin/server.dart
-//   dart run bin/server.dart --port 8080
+//   dart run bin/server.dart --port 9000
+//
+// The port defaults to $THRUWIRE_PORT (else 8080). Launch the ThruWire app
+// with the same THRUWIRE_PORT to have it use this bridge instead of its own.
 
 import 'dart:io';
+
+import 'package:thruwire/bridge/bridge_endpoint.dart';
 import 'package:thruwire/src/bridge_server_io.dart';
 
 Future<void> main(List<String> args) async {
-  final port = int.tryParse(_argValue(args, '--port') ?? '') ?? 8080;
+  final portArg = _argValue(args, '--port');
+  final port =
+      portArg == null ? configuredBridgePort() : parseBridgePort(portArg);
+  if (port == null) {
+    stderr.writeln(
+      'Error: --port must be a number from 1 to 65535 (got "$portArg").',
+    );
+    exit(64);
+  }
   final adb = Platform.environment['ADB'] ?? findAdbPath();
   final token = _argValue(args, '--token');
   final requireAuth = args.contains('--auth') || token != null;

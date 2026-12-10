@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/constants.dart';
+import '../../core/utils/backoff.dart';
 import '../../core/utils/string_match.dart';
 import '../../protocol/commands.dart';
 import '../../protocol/messages.dart';
@@ -36,14 +37,23 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   LogcatController({
     int maxLines = kMaxLines,
     DeviceController? deviceController,
+    Future<BridgeStartResult> Function()? ensureBridge,
+    Duration Function(int attempt)? reconnectDelayFor,
+    Duration handshakeTimeout = const Duration(seconds: 3),
   }) : _maxLines = maxLines,
-       _deviceController = deviceController ?? DeviceController() {
+       _deviceController = deviceController ?? DeviceController(),
+       _ensureBridge = ensureBridge ?? (() => ensureBridgeRunning()),
+       _reconnectDelayFor = reconnectDelayFor ?? reconnectDelay,
+       _handshakeTimeout = handshakeTimeout {
     _deviceController.addListener(_onDeviceChanged);
     _attachTabListeners(_tabs.first);
   }
 
   final int _maxLines;
   final DeviceController _deviceController;
+  final Future<BridgeStartResult> Function() _ensureBridge;
+  final Duration Function(int attempt) _reconnectDelayFor;
+  final Duration _handshakeTimeout;
 
   void _onDeviceChanged() {
     notifyListeners();
@@ -59,6 +69,18 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _reconnect;
 
   String _connection = 'connecting';
+
+  /// Port of the bridge this controller is connecting to; null until known.
+  int? _bridgePort;
+  String? _bridgeNote;
+
+  /// Consecutive failed connection attempts; drives reconnect backoff.
+  int _reconnectAttempt = 0;
+
+  /// True once the current socket's first message proved it is a ThruWire bridge.
+  bool _handshakeSeen = false;
+  Timer? _handshakeTimer;
+  bool _isDisposed = false;
   String _serverStatus = '';
   int? _appPid;
   String? _lastStatusPackage;
@@ -105,6 +127,10 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   TextEditingController get pkgController => activeTab.pkgController;
 
   String get connection => _connection;
+
+  /// Explains an unusual bridge situation (fallback port, failed start, or a
+  /// non-ThruWire program on the port); null when there is nothing to say.
+  String? get bridgeNote => _bridgeNote;
   String get serverStatus => _serverStatus;
 
   /// Effective PID for the active tab's package filter on its target device.
@@ -314,19 +340,48 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
   void scrollToTop() => scrollToTopForTab(activeTabId);
 
+  /// Finds or starts the bridge, then connects to it. Also the retry entry
+  /// point: [ensureBridgeRunning] is idempotent, so re-running this after a
+  /// failure also restarts an embedded bridge that has died.
   Future<void> _initBridgeAndConnect() async {
-    await ensureBridgeRunning();
-    _connect();
+    BridgeStartResult bridge;
+    try {
+      bridge = await _ensureBridge();
+    } catch (e) {
+      // Never let a failure here escape the retry timer: that would end the
+      // reconnect loop silently, leaving the UI offline for good.
+      final port = _bridgePort ?? activeBridgePort;
+      bridge = BridgeStartResult(
+        port: port,
+        requestedPort: port,
+        error: 'Could not start the ThruWire bridge: $e',
+      );
+    }
+    if (_isDisposed) return;
+
+    _bridgePort = bridge.port;
+    _bridgeNote = bridge.notice;
+    if (!bridge.ok) {
+      _scheduleReconnect();
+      return;
+    }
+    await _connect();
   }
 
   Uri get _serverUri {
     final host = Uri.base.host.isEmpty ? '127.0.0.1' : Uri.base.host;
-    return Uri.parse('ws://$host:8080/ws');
+    return Uri(
+      scheme: 'ws',
+      host: host,
+      port: _bridgePort ?? activeBridgePort,
+      path: '/ws',
+    );
   }
 
   Future<void> _connect() async {
     _reconnect?.cancel();
     _connection = 'connecting';
+    _handshakeSeen = false;
     notifyListeners();
 
     final ch = WebSocketChannel.connect(_serverUri);
@@ -336,6 +391,10 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       _scheduleReconnect();
       return;
     }
+    if (_isDisposed) {
+      ch.sink.close();
+      return;
+    }
 
     _channel = ch;
     _sub = ch.stream.listen(
@@ -343,16 +402,40 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       onDone: _scheduleReconnect,
       onError: (_) => _scheduleReconnect(),
     );
-    _connection = 'live';
-    notifyListeners();
+    // Not "live" yet: the socket only proves something accepted the
+    // connection. The bridge announces itself with a handshake first thing;
+    // anything else on this port is not ours.
+    _handshakeTimer?.cancel();
+    _handshakeTimer = Timer(_handshakeTimeout, () {
+      if (!_handshakeSeen) _rejectPeer();
+    });
+  }
+
+  /// Drops a connection whose peer never identified itself as a ThruWire bridge.
+  void _rejectPeer() {
+    _bridgeNote =
+        'Port ${_bridgePort ?? activeBridgePort} is not answering as a '
+        'ThruWire bridge';
+    _scheduleReconnect();
   }
 
   void _scheduleReconnect() {
+    if (_isDisposed) return;
     _connection = 'offline';
+    _handshakeSeen = false;
+    _handshakeTimer?.cancel();
     _sub?.cancel();
+    _sub = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
     _channel = null;
     notifyListeners();
-    _reconnect = Timer(const Duration(seconds: 2), _connect);
+
+    // onDone and onError can both fire for one failure; schedule only once.
+    if (_reconnect?.isActive ?? false) return;
+    final delay = _reconnectDelayFor(_reconnectAttempt++);
+    _reconnect = Timer(delay, _initBridgeAndConnect);
   }
 
   void sendCommand(BridgeCommand cmd) {
@@ -364,7 +447,21 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       data = jsonDecode(raw as String) as Map<String, dynamic>;
     } catch (_) {
+      // Not JSON at all: before the handshake this means a foreign peer.
+      if (!_handshakeSeen) _rejectPeer();
       return;
+    }
+
+    if (!_handshakeSeen) {
+      if (data['type'] != 'handshake') {
+        _rejectPeer();
+        return;
+      }
+      _handshakeSeen = true;
+      _handshakeTimer?.cancel();
+      _reconnectAttempt = 0;
+      _connection = 'live';
+      notifyListeners();
     }
 
     handleMessage(BridgeMessage.fromJson(data));
@@ -1487,7 +1584,9 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       WidgetsBinding.instance.removeObserver(this);
     } catch (_) {}
+    _isDisposed = true;
     _reconnect?.cancel();
+    _handshakeTimer?.cancel();
     for (final timer in _searchDebounces.values) {
       timer.cancel();
     }

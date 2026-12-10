@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../bridge/bridge_manager.dart' show activeBridgePort;
 import 'services/capture_client.dart';
 import 'services/native_mirror_session.dart';
 
@@ -11,7 +12,7 @@ class MirrorController {
   MirrorController({
     CaptureClient? client,
     String? bridgeHost,
-    int bridgePort = 8080,
+    int? bridgePort,
     bool? useNativeRenderer,
   }) : _client = client ?? CaptureClient(),
        _nativeUnavailable = !(useNativeRenderer ?? defaultUseNativeRenderer),
@@ -23,7 +24,10 @@ class MirrorController {
 
   final CaptureClient _client;
   final String _bridgeHost;
-  final int _bridgePort;
+  final int? _bridgePort;
+
+  /// Explicit port if one was given, else wherever the bridge actually is.
+  int get _port => _bridgePort ?? activeBridgePort;
 
   final ValueNotifier<bool> isOpen = ValueNotifier<bool>(false);
   final ValueNotifier<bool> isPaused = ValueNotifier<bool>(false);
@@ -91,7 +95,7 @@ class MirrorController {
     final uri = Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/scrcpy/launch',
       queryParameters: {'serial': targetSerial},
     );
@@ -217,7 +221,7 @@ class MirrorController {
     final uri = Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/scrcpy/stop',
       queryParameters: {'serial': serial},
     );
@@ -228,7 +232,7 @@ class MirrorController {
     final uri = Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/scrcpy/status',
     );
     return _client.getJson(uri);
@@ -238,7 +242,7 @@ class MirrorController {
     final uri = Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/scrcpy/install',
     );
     return _client.postJson(uri);
