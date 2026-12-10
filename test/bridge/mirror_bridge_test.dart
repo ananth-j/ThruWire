@@ -6,6 +6,8 @@ import 'package:thruwire/bridge/server/bridge_server.dart';
 import 'package:thruwire/bridge/server/runners/process_runner.dart';
 import 'package:thruwire/bridge/server/runners/scrcpy_resolver.dart';
 
+import 'fake_adb_shell.dart';
+
 void main() {
   group('Bridge Scrcpy & Input Endpoints', () {
     late FakeProcessRunner fakeRunner;
@@ -133,17 +135,10 @@ void main() {
     test(
       'POST /api/input writes tap, swipe, and key to persistent adb shell stdin',
       () async {
-        final shellCommands = <String>[];
-        final shellProcess = FakeProcess(
-          pid: 101,
-          onInput: (data) {
-            shellCommands.add(data.trim());
-          },
-        );
+        final shell = FakeAdbShell();
+        final shellCommands = shell.commands;
 
-        fakeRunner.onStart('shell', (args) async {
-          return shellProcess;
-        });
+        fakeRunner.onStart('shell', (args) async => shell.process);
 
         // 1. Send tap
         final tapReq = await client.postUrl(

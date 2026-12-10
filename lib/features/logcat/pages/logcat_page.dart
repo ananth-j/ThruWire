@@ -371,6 +371,7 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
                           .value;
                   return LogcatStatusBar(
                     connection: _controller.connection,
+                    connectionNote: _controller.bridgeNote,
                     serverStatus: _controller.serverStatus,
                     activeDevice: _controller.activeDevice,
                     devices: _controller.devices,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 
+import '../../bridge/bridge_manager.dart' show activeBridgePort;
 import '../../src/export.dart';
 import 'services/capture_client.dart';
 
@@ -14,7 +15,7 @@ class CaptureService {
     CaptureClient? client,
     ImageClipboardCopier? copyImage,
     String? bridgeHost,
-    int bridgePort = 8080,
+    int? bridgePort,
   }) : _client = client ?? CaptureClient(),
        _copyImage = copyImage ?? copyPngToClipboard,
        _bridgeHost =
@@ -24,7 +25,10 @@ class CaptureService {
   final CaptureClient _client;
   final ImageClipboardCopier _copyImage;
   final String _bridgeHost;
-  final int _bridgePort;
+  final int? _bridgePort;
+
+  /// Explicit port if one was given, else wherever the bridge actually is.
+  int get _port => _bridgePort ?? activeBridgePort;
 
   final ValueNotifier<bool> isTakingScreenshot = ValueNotifier<bool>(false);
   final ValueNotifier<bool> isRecording = ValueNotifier<bool>(false);
@@ -42,7 +46,7 @@ class CaptureService {
     return Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/screenshot',
       queryParameters: serial != null ? {'serial': serial} : null,
     );
@@ -52,7 +56,7 @@ class CaptureService {
     return Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/record/start',
       queryParameters: {
         if (serial != null) 'serial': serial,
@@ -65,7 +69,7 @@ class CaptureService {
     return Uri(
       scheme: 'http',
       host: _bridgeHost,
-      port: _bridgePort,
+      port: _port,
       path: '/api/record/stop',
       queryParameters: serial != null ? {'serial': serial} : null,
     );

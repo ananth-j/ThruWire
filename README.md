@@ -53,7 +53,7 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 | **Idle CPU (Bridge + App)** | < 2% | **~0.4%** |
 | **Mirroring CPU (15 FPS)** | < 5% | **~3.2%** (measured with the external scrcpy window; not re-measured for macOS in-app mirroring) |
 | **Memory Footprint** | < 100 MB | **~68 MB** |
-| **Input Latency** | < 50 ms | **< 1 ms** on the bridge `/api/input` path (persistent shell stdin). The mirror UI does not use that path: macOS sends input over scrcpy's control channel, Windows/Linux through the scrcpy window. Not benchmarked. |
+| **Input Latency** | < 50 ms | **~0.9 s per command** on the bridge `/api/input` path, measured on one phone. Each call waits for Android's `input` tool to run (it starts a new process on the device), so this is device-bound, not bridge-bound. An earlier figure of "< 1 ms" only timed the stdin write, before the bridge started waiting for the result. The mirror UI does not use this path: macOS sends input over scrcpy's control channel, Windows/Linux through the scrcpy window. |
 | **Max Concurrent Mirror Sessions** | 2 Sessions | **2 (Hard-Capped)** |
 
 ---
@@ -86,6 +86,26 @@ dart run bin/server.dart
 macos/
 └── Runner/NativeMirrorPlugin.swift # VideoToolbox H.264 decoder + Flutter texture for in-app mirroring
 ```
+
+### Choosing the bridge port
+
+The bridge listens on `127.0.0.1:8080` by default. Set `THRUWIRE_PORT` to change it. The app and `bin/server.dart` read the same variable, so they stay in step:
+
+```bash
+THRUWIRE_PORT=9000 dart run bin/server.dart     # standalone bridge on 9000
+THRUWIRE_PORT=9000 flutter run -d macos         # the app uses that bridge (started from this terminal)
+dart run bin/server.dart --port 9100            # --port overrides the variable
+```
+
+When the app starts it looks at that port first:
+
+- **A ThruWire bridge is already there** (identified through `GET /api/health`): the app uses it instead of starting its own.
+- **Another program holds the port**: the app starts its bridge on a free port instead and shows a note in the status bar (`Port 8080 is in use by another program; bridge is on port 51234`). It never connects to the other program.
+- **The connection drops**: the app retries with exponential backoff (1 s, 2 s, 4 s, 8 s, then every 10 s) and starts a fresh embedded bridge if its own has died.
+
+The variable is read from the environment of whatever starts the app, so an app opened from Finder or the Start menu does not see one exported in a terminal.
+
+A bridge started with `--auth`/`--token` is not picked up by the app, which does not send tokens, so the app starts its own.
 
 ---
 

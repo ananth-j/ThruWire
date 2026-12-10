@@ -58,6 +58,7 @@ All device serial numbers received via HTTP parameters or WebSocket messages are
 - Must match pattern: `^[a-zA-Z0-9._:-]{1,64}$`
 - Must **not** start with a dash (`-`), preventing command-line argument/flag injection into subcommands like `adb -s <serial>`.
 - Invalid serials are rejected with `400 Bad Request` or dropped before process invocation.
+- Format is not enough: the serial must also match a device `adb` currently lists as authorized. Otherwise the request is rejected (`404 Not Found` for an unlisted device, `409 Conflict` for an unauthorized or offline one) and no session or `adb` process is created for it. WebSocket commands for such serials are logged and dropped.
 
 ### 5. Shell Command Sanitization for Input Injection
 Text sent through the bridge `input` command or `POST /api/input` reaches the device shell via `DeviceSession.sendInputText`. The desktop UI does not currently expose typing into the mirror view.

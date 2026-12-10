@@ -25,7 +25,7 @@ flowchart TD
 
     subgraph Hardware["Android Device / Emulator"]
         LOGCAT["adb logcat -v threadtime"]
-        SHELL["adb shell (Persistent stdin < 1ms)"]
+        SHELL["adb shell (Persistent stdin, acked per command)"]
         REC["screenrecord (Hardware H.264 + SIGINT)"]
         CAP["screencap -p (Lossless PNG)"]
         SC["scrcpy-server (H.264 encode on device)"]
@@ -67,7 +67,7 @@ flowchart TD
 │  │         DeviceSession (Per-Device Serial)        │  │
 │  │  - Isolated ring buffer (3,000 lines bridge)     │  │
 │  │  - Dedicated `adb logcat -v threadtime` process  │  │
-│  │  - Persistent `adb shell` for < 1ms input        │  │
+│  │  - Persistent `adb shell` for input, acked       │  │
 │  │  - Native `screenrecord` with SIGINT finalizer   │  │
 │  │  - On-demand single screenshots                  │  │
 │  └──────────────────────────────────────────────────┘  │
@@ -98,7 +98,7 @@ Video transcoding on the host CPU is computationally expensive. ThruWire treats 
 
 ### 2.2 Transport Separation
 Text logs and scrcpy video use independent transports:
-- **Logcat & Control**: Batched JSON messages over `ws://127.0.0.1:8080/ws` flushed every 100ms.
+- **Logcat & Control**: Batched JSON messages over `ws://127.0.0.1:<port>/ws` (port 8080 by default; see `THRUWIRE_PORT` in the README) flushed every 100ms.
 - **Screen Mirror (macOS)**: the app talks to `scrcpy-server` directly over an `adb forward` tunnel (video and control sockets). Video packets go from Dart to the native decoder over the `ThruWire/native_mirror` method channel. The HTTP bridge is not involved.
 - **Screen Mirror (Windows/Linux)**: scrcpy manages its own video transport and decoding. The bridge does not capture or forward repeating screenshots.
 

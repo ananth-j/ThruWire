@@ -6,6 +6,8 @@ import 'package:thruwire/bridge/server/bridge_server.dart';
 import 'package:thruwire/bridge/server/device_session.dart';
 import 'package:thruwire/bridge/server/runners/process_runner.dart';
 
+import 'fake_adb_shell.dart';
+
 void main() {
   group('Security Hardening (Phase 6.1)', () {
     test(
@@ -44,11 +46,10 @@ void main() {
       'sendInputText strips newlines, null bytes and escapes single quotes for POSIX shell',
       () async {
         final fakeRunner = FakeProcessRunner();
-        final stdinWritten = <String>[];
+        final shell = FakeAdbShell();
+        final stdinWritten = shell.commands;
 
-        fakeRunner.onStart('shell', (args) async {
-          return FakeProcess(onInput: (data) => stdinWritten.add(data));
-        });
+        fakeRunner.onStart('shell', (args) async => shell.process);
 
         final session = DeviceSession(
           serial: 'valid-device-1',
@@ -58,17 +59,15 @@ void main() {
 
         // 1. Text with spaces and punctuation
         await session.sendInputText('Hello World');
-        expect(stdinWritten.last, contains("input text 'Hello%sWorld'\n"));
+        expect(stdinWritten.last, "input text 'Hello%sWorld'");
 
         // 2. Text containing single quotes and double quotes
         await session.sendInputText("Don't panic \"now\"");
         expect(
           stdinWritten.last,
-          contains(
-            r"input text 'Don'\''t%spanic%s"
-            '"now"'
-            "'\n",
-          ),
+          r"input text 'Don'\''t%spanic%s"
+          '"now"'
+          "'",
         );
 
         // 3. Text with newline and command injection attempts
@@ -77,10 +76,7 @@ void main() {
         expect(stdinWritten.last, isNot(contains('\r')));
         expect(stdinWritten.last, isNot(contains('\x00')));
         // The newlines and nulls are stripped, remaining text is safe inside single quotes
-        expect(
-          stdinWritten.last,
-          contains("input text 'testrm%s-rf%s/;%sreboot'\n"),
-        );
+        expect(stdinWritten.last, "input text 'testrm%s-rf%s/;%sreboot'");
       },
     );
 
