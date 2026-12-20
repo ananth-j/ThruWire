@@ -55,6 +55,56 @@ void main() {
       await session.dispose();
     });
 
+    test('restarting logcat ignores late output from the previous process', () async {
+      final session = DeviceSession(
+        serial: 'device-restart',
+        adbPath: 'adb',
+        processRunner: fakeRunner,
+      );
+      final oldStdout = StreamController<List<int>>();
+      final oldStderr = StreamController<List<int>>();
+      final newStdout = StreamController<List<int>>();
+      var startCount = 0;
+
+      fakeRunner.onStart('logcat', (args) async {
+        startCount++;
+        if (startCount == 1) {
+          return FakeProcess(
+            stdoutStream: oldStdout.stream,
+            stderrStream: oldStderr.stream,
+          );
+        }
+        return FakeProcess(stdoutStream: newStdout.stream);
+      });
+
+      await session.startLogcat();
+      session.flushPending();
+
+      // Restart logcat; keep old controllers open to simulate delayed pipe flush.
+      await session.startLogcat();
+      oldStdout.add(
+        utf8.encode('10-18 10:00:00.000 100 100 I OldTag: stale line\n'),
+      );
+      oldStderr.add(utf8.encode('stale stderr error\n'));
+      newStdout.add(
+        utf8.encode('10-18 10:00:01.000 200 200 I NewTag: fresh line\n'),
+      );
+      await pumpEventQueue();
+
+      final batch = session.flushPending();
+      final appLogs = batch.where((e) => e['tag'] != 'bridge').toList();
+      final sysLogs = batch.where((e) => e['tag'] == 'bridge').toList();
+
+      expect(appLogs.length, 1);
+      expect(appLogs.single['tag'], 'NewTag');
+      expect(sysLogs.any((e) => (e['msg'] as String).contains('stale stderr')), isFalse);
+
+      await oldStdout.close();
+      await oldStderr.close();
+      await newStdout.close();
+      await session.dispose();
+    });
+
     test('Isolated state and buffers across multiple serials', () async {
       final session1 = DeviceSession(
         serial: 'device-1',
