@@ -14,6 +14,47 @@ void main() {
       fakeRunner = FakeProcessRunner();
     });
 
+    test('concurrent logcat starts share one process', () async {
+      final session = DeviceSession(
+        serial: 'device-race',
+        adbPath: 'adb',
+        processRunner: fakeRunner,
+      );
+      var starts = 0;
+      fakeRunner.onStart('logcat', (args) async {
+        starts++;
+        return FakeProcess();
+      });
+
+      await Future.wait([session.startLogcat(), session.startLogcat()]);
+      expect(starts, 1);
+      expect(session.status, 'connected');
+      await session.dispose();
+    });
+
+    test('stopping during startup discards the late process', () async {
+      final session = DeviceSession(
+        serial: 'device-race',
+        adbPath: 'adb',
+        processRunner: fakeRunner,
+      );
+      final started = Completer<void>();
+      final process = Completer<Process>();
+      fakeRunner.onStart('logcat', (args) async {
+        started.complete();
+        return process.future;
+      });
+      final starting = session.startLogcat();
+      await started.future;
+      await session.stopLogcat();
+      final lateProcess = FakeProcess();
+      process.complete(lateProcess);
+      await starting;
+      expect(lateProcess.isKilled, isTrue);
+      expect(session.status, isNot('connected'));
+      await session.dispose();
+    });
+
     test('Isolated state and buffers across multiple serials', () async {
       final session1 = DeviceSession(
         serial: 'device-1',
