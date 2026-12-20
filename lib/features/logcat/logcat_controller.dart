@@ -67,6 +67,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   Timer? _reconnect;
+  int _connectGeneration = 0;
 
   String _connection = 'connecting';
 
@@ -379,35 +380,49 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _connect() async {
+    final generation = ++_connectGeneration;
     _reconnect?.cancel();
-    _connection = 'connecting';
+    _handshakeTimer?.cancel();
     _handshakeSeen = false;
+    _sub?.cancel();
+    _sub = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
+    _connection = 'connecting';
     notifyListeners();
 
     final ch = WebSocketChannel.connect(_serverUri);
     try {
       await ch.ready;
     } catch (_) {
-      _scheduleReconnect();
+      if (generation == _connectGeneration) _scheduleReconnect();
       return;
     }
-    if (_isDisposed) {
-      ch.sink.close();
+    if (_isDisposed || generation != _connectGeneration) {
+      try {
+        ch.sink.close();
+      } catch (_) {}
       return;
     }
 
     _channel = ch;
     _sub = ch.stream.listen(
       _onRawMessage,
-      onDone: _scheduleReconnect,
-      onError: (_) => _scheduleReconnect(),
+      onDone: () {
+        if (generation == _connectGeneration) _scheduleReconnect();
+      },
+      onError: (_) {
+        if (generation == _connectGeneration) _scheduleReconnect();
+      },
     );
     // Not "live" yet: the socket only proves something accepted the
     // connection. The bridge announces itself with a handshake first thing;
     // anything else on this port is not ours.
     _handshakeTimer?.cancel();
     _handshakeTimer = Timer(_handshakeTimeout, () {
-      if (!_handshakeSeen) _rejectPeer();
+      if (generation == _connectGeneration && !_handshakeSeen) _rejectPeer();
     });
   }
 
@@ -421,6 +436,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _scheduleReconnect() {
     if (_isDisposed) return;
+    ++_connectGeneration;
     _connection = 'offline';
     _handshakeSeen = false;
     _handshakeTimer?.cancel();
@@ -1585,6 +1601,7 @@ class LogcatController extends ChangeNotifier with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
     } catch (_) {}
     _isDisposed = true;
+    ++_connectGeneration;
     _reconnect?.cancel();
     _handshakeTimer?.cancel();
     for (final timer in _searchDebounces.values) {
