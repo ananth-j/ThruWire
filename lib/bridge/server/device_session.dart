@@ -64,6 +64,8 @@ class DeviceSession {
   final void Function(Map<String, dynamic> entry)? onNewEntry;
 
   Process? _logcatProcess;
+  StreamSubscription<String>? _logcatStdoutSub;
+  StreamSubscription<String>? _logcatStderrSub;
   Future<void>? _logcatStarting;
   int _logcatGeneration = 0;
   Process? _scrcpyProcess;
@@ -164,15 +166,27 @@ class DeviceSession {
       _setStatus('connected');
       _system('logcat started on $serial');
 
-      p.stdout
+      _logcatStdoutSub = p.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
-          .listen(_onLine, onError: (Object e) => _system('stdout error: $e'));
+          .listen(
+            (l) {
+              if (_logcatProcess != p) return;
+              _onLine(l);
+            },
+            onError: (Object e) {
+              if (_logcatProcess != p) return;
+              _system('stdout error: $e');
+            },
+          );
 
-      p.stderr
+      _logcatStderrSub = p.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
-          .listen((l) => _system('adb: $l'));
+          .listen((l) {
+            if (_logcatProcess != p) return;
+            _system('adb: $l');
+          });
 
       unawaited(
         p.exitCode.then((code) {
@@ -201,6 +215,12 @@ class DeviceSession {
   void _stopLogcatProcess() {
     final p = _logcatProcess;
     _logcatProcess = null;
+    final stdoutSub = _logcatStdoutSub;
+    _logcatStdoutSub = null;
+    final stderrSub = _logcatStderrSub;
+    _logcatStderrSub = null;
+    stdoutSub?.cancel();
+    stderrSub?.cancel();
     if (p != null) {
       try {
         p.kill();
