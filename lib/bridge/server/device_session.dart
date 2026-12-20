@@ -64,6 +64,8 @@ class DeviceSession {
   final void Function(Map<String, dynamic> entry)? onNewEntry;
 
   Process? _logcatProcess;
+  Future<void>? _logcatStarting;
+  int _logcatGeneration = 0;
   Process? _scrcpyProcess;
   Process? _recordProcess;
   Process? _inputShellProcess;
@@ -127,15 +129,24 @@ class DeviceSession {
   }
 
   /// Starts the logcat streaming process for this device.
-  Future<void> startLogcat() async {
-    if (_isDisposed) return;
-    await stopLogcat();
+  Future<void> startLogcat() {
+    if (_isDisposed) return Future<void>.value();
+    final starting = _logcatStarting;
+    if (starting != null) return starting;
+    final generation = ++_logcatGeneration;
+    return _logcatStarting = _startLogcat(generation).whenComplete(() {
+      if (_logcatGeneration == generation) _logcatStarting = null;
+    });
+  }
+
+  Future<void> _startLogcat(int generation) async {
+    _stopLogcatProcess();
 
     try {
       await processRunner.run(adbPath, ['-s', serial, 'logcat', '-c']);
     } catch (_) {}
 
-    if (_isDisposed) return;
+    if (_isDisposed || generation != _logcatGeneration) return;
 
     try {
       final p = await processRunner.start(adbPath, [
@@ -145,6 +156,10 @@ class DeviceSession {
         '-v',
         'threadtime',
       ]);
+      if (_isDisposed || generation != _logcatGeneration) {
+        p.kill();
+        return;
+      }
       _logcatProcess = p;
       _setStatus('connected');
       _system('logcat started on $serial');
@@ -161,9 +176,8 @@ class DeviceSession {
 
       unawaited(
         p.exitCode.then((code) {
-          if (_logcatProcess == p) {
-            _logcatProcess = null;
-          }
+          if (_logcatProcess != p) return;
+          _logcatProcess = null;
           if (!_isDisposed) {
             _setStatus('disconnected');
             _system('logcat exited ($code)');
@@ -171,6 +185,7 @@ class DeviceSession {
         }),
       );
     } catch (e) {
+      if (_isDisposed || generation != _logcatGeneration) return;
       _setStatus('adb error');
       _system('Could not start logcat on $serial: $e');
     }
@@ -178,6 +193,12 @@ class DeviceSession {
 
   /// Stops the logcat process.
   Future<void> stopLogcat() async {
+    ++_logcatGeneration;
+    _logcatStarting = null;
+    _stopLogcatProcess();
+  }
+
+  void _stopLogcatProcess() {
     final p = _logcatProcess;
     _logcatProcess = null;
     if (p != null) {
