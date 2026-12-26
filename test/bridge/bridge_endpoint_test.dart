@@ -94,11 +94,18 @@ void main() {
             ..write(jsonEncode({'app': 'something-else'}))
             ..close();
         });
+        final otherVersion = await startStranger((req) {
+          req.response
+            ..write(jsonEncode({'app': kBridgeAppId, 'protocolVersion': 99}))
+            ..close();
+        });
         addTearDown(() => plain.close(force: true));
         addTearDown(() => jsonLookalike.close(force: true));
+        addTearDown(() => otherVersion.close(force: true));
 
         expect(await probeBridge(plain.port), isFalse);
         expect(await probeBridge(jsonLookalike.port), isFalse);
+        expect(await probeBridge(otherVersion.port), isFalse);
       },
     );
 
@@ -140,11 +147,7 @@ void main() {
     // Never let the spawned bridge touch a real adb or a real phone.
     const noAdb = '/nonexistent/adb-for-tests';
 
-    tearDown(() async {
-      await stopBridge();
-      // stopBridge force-kills the isolate after 250ms.
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-    });
+    tearDown(stopBridge);
 
     test('free port: starts its own bridge on exactly that port', () async {
       final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -231,11 +234,7 @@ void main() {
       expect(await probeBridge(free), isTrue);
 
       await stopBridge();
-      final deadline = DateTime.now().add(const Duration(seconds: 3));
-      while (await probeBridge(free) && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      expect(await probeBridge(free), isFalse);
+      expect(await probeBridge(free), isFalse, reason: 'gone once it returns');
     });
   });
 }

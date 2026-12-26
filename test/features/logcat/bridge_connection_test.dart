@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:thruwire/bridge/bridge_connection.dart';
 import 'package:thruwire/bridge/bridge_manager.dart';
 import 'package:thruwire/bridge/server/bridge_server.dart';
 import 'package:thruwire/bridge/server/runners/process_runner.dart';
@@ -80,12 +81,14 @@ void main() {
     Duration handshakeTimeout = const Duration(milliseconds: 300),
   }) {
     final c = LogcatController(
-      ensureBridge: bridge,
-      reconnectDelayFor: (attempt) {
-        attempts?.add(attempt);
-        return const Duration(milliseconds: 15);
-      },
-      handshakeTimeout: handshakeTimeout,
+      connection: BridgeConnection(
+        ensureBridge: bridge,
+        reconnectDelayFor: (attempt) {
+          attempts?.add(attempt);
+          return const Duration(milliseconds: 15);
+        },
+        handshakeTimeout: handshakeTimeout,
+      ),
     );
     controllers.add(c);
     return c;
@@ -267,6 +270,100 @@ void main() {
       await waitFor(() => c.connection == 'live', reason: 'live on fallback');
       expect(c.bridgeNote, contains('8080'));
       expect(c.bridgeNote, contains('${server.boundPort}'));
+    });
+  });
+
+  testWidgets('a bridge with another protocol version is refused', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final newer = await startImpostor(
+        (ws) => ws.add('{"type":"handshake","protocolVersion":99}'),
+      );
+      final port = newer.port;
+      addTearDown(() => newer.close(force: true));
+
+      final c = build(bridge: () async => at(port))..init();
+      final seen = <String>[];
+      c.addListener(() => seen.add(c.connection));
+
+      await waitFor(() => c.bridgeNote != null, reason: 'mismatch reported');
+      expect(c.bridgeNote, allOf(contains('99'), contains('$port')));
+      expect(seen, isNot(contains('live')));
+    });
+  });
+
+  testWidgets('each tab keeps the PID of its own package', (tester) async {
+    await tester.runAsync(() async {
+      final pids = {'com.a': 111, 'com.b': 222};
+      final runner =
+          FakeProcessRunner()
+            ..onStart('track-devices', (_) async => FakeProcess())
+            ..onStart('logcat', (_) async => FakeProcess())
+            ..onRun(
+              'devices -l',
+              (_) async =>
+                  ProcessResult(1, 0, 'List of devices\ndev-1 device\n', ''),
+            )
+            ..onRun(
+              'shell ps',
+              (_) async => ProcessResult(
+                1,
+                0,
+                pids.entries
+                    .map((e) => 'u0 ${e.value} 1 0 0 0 0 S ${e.key}\n')
+                    .join(),
+                '',
+              ),
+            );
+      var server = LogcatBridgeServer(
+        port: 0,
+        adbPath: 'adb',
+        processRunner: runner,
+      );
+      await server.start();
+      final port = server.boundPort;
+
+      final c = build(bridge: () async => at(port))..init();
+      await waitFor(() => c.activeDevice == 'dev-1', reason: 'device listed');
+
+      final tabA = c.activeTab;
+      tabA.pkgController.text = 'com.a';
+      c.applyPackage();
+      c.addTab();
+      final tabB = c.activeTab;
+      tabB.pkgController.text = 'com.b';
+      c.applyPackage();
+      c.addTab();
+      final plain = c.activeTab;
+
+      await waitFor(
+        () => c.appPidForTab(tabA) == 111 && c.appPidForTab(tabB) == 222,
+        reason: 'both PIDs',
+      );
+      expect(c.appPidForTab(plain), isNull);
+
+      // A new bridge knows nothing about the tabs: they must be sent again.
+      await server.stop();
+      pids['com.a'] = 999;
+      server = LogcatBridgeServer(
+        port: port,
+        adbPath: 'adb',
+        processRunner: runner,
+      );
+      expect(await server.start(), isTrue);
+      addTearDown(() => server.stop());
+      await waitFor(
+        () => c.appPidForTab(tabA) == 999 && c.appPidForTab(tabB) == 222,
+        reason: 'PIDs from the new bridge',
+      );
+
+      // Closing a tab stops tracking its package.
+      c.closeTab(tabA.id);
+      await waitFor(
+        () => server.sessions['dev-1']!.packagePids.keys.join() == 'com.b',
+        reason: 'com.a released',
+      );
     });
   });
 

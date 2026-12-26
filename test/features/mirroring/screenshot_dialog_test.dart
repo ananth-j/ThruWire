@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thruwire/features/mirroring/widgets/screenshot_dialog.dart';
-import 'package:thruwire/src/palette.dart';
+import 'package:thruwire/core/theme/palette.dart';
 
 // Valid 1x1 transparent PNG
 final Uint8List _samplePngBytes = base64Decode(
@@ -41,7 +41,8 @@ void main() {
         ),
       );
 
-      expect(find.text('Screenshot (pixel-8)'), findsOneWidget);
+      expect(find.text('Screenshot'), findsOneWidget);
+      expect(find.text('pixel-8'), findsOneWidget);
       expect(find.text('Copy to Clipboard'), findsOneWidget);
       expect(find.text('Save to Downloads'), findsOneWidget);
       expect(find.text('Close'), findsOneWidget);

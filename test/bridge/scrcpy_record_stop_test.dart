@@ -79,6 +79,11 @@ void main() {
       final session = newSession(isWindows: true);
       expect(await session.startRecording(), isTrue);
       expect(session.isRecording, isTrue);
+      expect(
+        session.recordingInfo.limit,
+        isNull,
+        reason: 'only screenrecord ends after 3 minutes',
+      );
 
       final bytes = await session.stopRecording();
 
@@ -95,49 +100,53 @@ void main() {
     },
   );
 
-  test('macOS/Linux: stops scrcpy with SIGINT and does not touch the device',
-      () async {
-    registerScrcpy(
-      onKill: (signal) {
-        // scrcpy finalises the file when interrupted.
-        File(recordPath).writeAsBytesSync(mp4Bytes);
-      },
-    );
-    runner.onRun('shell kill', (args) async {
-      killCalls.add(args);
-      return ProcessResult(2, 0, '', '');
-    });
+  test(
+    'macOS/Linux: stops scrcpy with SIGINT and does not touch the device',
+    () async {
+      registerScrcpy(
+        onKill: (signal) {
+          // scrcpy finalises the file when interrupted.
+          File(recordPath).writeAsBytesSync(mp4Bytes);
+        },
+      );
+      runner.onRun('shell kill', (args) async {
+        killCalls.add(args);
+        return ProcessResult(2, 0, '', '');
+      });
 
-    final session = newSession(isWindows: false);
-    expect(await session.startRecording(), isTrue);
+      final session = newSession(isWindows: false);
+      expect(await session.startRecording(), isTrue);
 
-    final bytes = await session.stopRecording();
+      final bytes = await session.stopRecording();
 
-    expect(bytes, mp4Bytes);
-    expect(scrcpy.lastSignal, ProcessSignal.sigint);
-    expect(killCalls, isEmpty);
-    await session.dispose();
-  });
+      expect(bytes, mp4Bytes);
+      expect(scrcpy.lastSignal, ProcessSignal.sigint);
+      expect(killCalls, isEmpty);
+      await session.dispose();
+    },
+  );
 
-  test('Windows: force-kills as a last resort when no server can be found',
-      () async {
-    registerScrcpy();
-    // The device reports no server for this recording.
-    runner.onStart('scrcpy -s', (args) async {
-      recordPath = args[args.indexOf('--record') + 1];
-      return scrcpy;
-    });
-    runner.onRun('shell kill', (args) async {
-      killCalls.add(args);
-      return ProcessResult(2, 0, '', '');
-    });
+  test(
+    'Windows: force-kills as a last resort when no server can be found',
+    () async {
+      registerScrcpy();
+      // The device reports no server for this recording.
+      runner.onStart('scrcpy -s', (args) async {
+        recordPath = args[args.indexOf('--record') + 1];
+        return scrcpy;
+      });
+      runner.onRun('shell kill', (args) async {
+        killCalls.add(args);
+        return ProcessResult(2, 0, '', '');
+      });
 
-    final session = newSession(isWindows: true);
-    expect(await session.startRecording(), isTrue);
-    await session.stopRecording();
+      final session = newSession(isWindows: true);
+      expect(await session.startRecording(), isTrue);
+      await session.stopRecording();
 
-    expect(killCalls, isEmpty, reason: 'nothing to kill on the device');
-    expect(scrcpy.isKilled, isTrue);
-    await session.dispose();
-  });
+      expect(killCalls, isEmpty, reason: 'nothing to kill on the device');
+      expect(scrcpy.isKilled, isTrue);
+      await session.dispose();
+    },
+  );
 }

@@ -234,6 +234,16 @@ void main() {
     bool touchedAdbFor(String serial) =>
         runner.calls.any((c) => c.arguments.contains(serial));
 
+    test('an oversized input body is refused and nothing is run', () async {
+      final res = await send(
+        'POST',
+        '/api/input',
+        json: {'action': 'text', 'text': 'a' * (kMaxInputBodyBytes + 1)},
+      );
+      expect(res.status, HttpStatus.requestEntityTooLarge);
+      expect(shell.commands, isEmpty);
+    });
+
     test('unknown serial is 404 and spawns nothing (input)', () async {
       final res = await send(
         'POST',
@@ -253,7 +263,7 @@ void main() {
         ('GET', '/api/screenshot?serial=emu-1'),
         ('POST', '/api/record/start?serial=emu-1'),
         ('POST', '/api/scrcpy/launch?serial=emu-1'),
-        ('GET', '/api/input?serial=emu-1&action=key&keyCode=3'),
+        ('POST', '/api/input?serial=emu-1&action=key&keyCode=3'),
       ]) {
         final res = await send(method, path);
         expect(res.status, HttpStatus.notFound, reason: '$method $path');

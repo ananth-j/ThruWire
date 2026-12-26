@@ -43,7 +43,8 @@ void main() {
     });
 
     test('GET /api/screenshot returns raw PNG bytes', () async {
-      final mockPng = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+      // PNG signature plus one byte: the bridge rejects anything shorter.
+      final mockPng = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
       fakeRunner.onRun('screencap', (args) async {
         return ProcessResult(10, 0, mockPng, '');
       });
@@ -88,7 +89,8 @@ void main() {
         final startCalls = fakeRunner.calls.map((c) => c.toString()).toList();
         expect(
           startCalls.any(
-            (c) => c.contains('screenrecord') && c.contains('/sdcard/thruwire_'),
+            (c) =>
+                c.contains('screenrecord') && c.contains('/sdcard/thruwire_'),
           ),
           isTrue,
           reason: 'Must spawn screenrecord on device with unique filename',
@@ -144,7 +146,8 @@ void main() {
         expect(
           allCalls.any(
             (c) =>
-                c.contains('pull') && c.contains('/sdcard/thruwire_device-rec-1_'),
+                c.contains('pull') &&
+                c.contains('/sdcard/thruwire_device-rec-1_'),
           ),
           isTrue,
           reason: 'Stop must pull the recording from device',
@@ -152,7 +155,8 @@ void main() {
         expect(
           allCalls.any(
             (c) =>
-                c.contains('rm -f') && c.contains('/sdcard/thruwire_device-rec-1_'),
+                c.contains('rm -f') &&
+                c.contains('/sdcard/thruwire_device-rec-1_'),
           ),
           isTrue,
           reason: 'Stop must clean up temporary recording on device',

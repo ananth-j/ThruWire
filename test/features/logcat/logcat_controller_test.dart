@@ -1,12 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:thruwire/core/constants.dart';
-import 'package:thruwire/features/devices/models/device_info.dart';
+import 'package:thruwire/protocol/models/device_info.dart';
 import 'package:thruwire/features/logcat/logcat_controller.dart';
-import 'package:thruwire/features/logcat/models/log_entry.dart';
+import 'package:thruwire/protocol/models/log_entry.dart';
 import 'package:thruwire/features/logcat/models/log_tab_state.dart';
 import 'package:thruwire/protocol/messages.dart';
-import 'package:thruwire/src/column_config.dart';
+import 'package:thruwire/features/logcat/models/column_config.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -213,19 +213,22 @@ void main() {
       expect(controller.visible, isEmpty);
     });
 
-    test('filters using regex mode', () {
+    test('filters using regex mode', () async {
       controller.toggleRegex();
       expect(controller.useRegex, isTrue);
 
       controller.setSearch(r'User.*successfully');
+      await controller.regexIdle;
       expect(controller.visible.length, 1);
       expect(controller.visible.first.tag, 'Auth');
 
       controller.setSearch(r'(SELECT|Transaction)');
+      await controller.regexIdle;
       expect(controller.visible.length, 2);
 
       // Broken regex should not throw an unhandled exception
       controller.setSearch(r'[');
+      await controller.regexIdle;
       expect(controller.visible, isEmpty);
     });
   });
@@ -273,7 +276,12 @@ void main() {
     test('NoiseFilter identifies system chatter vs real app logs', () {
       final sfEntry = createEntry(1, 'D', 'SurfaceFlinger', 'vsync tick');
       final wifiEntry = createEntry(2, 'I', 'WifiService', 'Scan completed');
-      final appEntry = createEntry(3, 'D', 'MainActivity', 'User clicked login');
+      final appEntry = createEntry(
+        3,
+        'D',
+        'MainActivity',
+        'User clicked login',
+      );
       final errEntry = createEntry(
         4,
         'E',
@@ -355,27 +363,30 @@ void main() {
       expect(controller.visible.length, 3);
     });
 
-    test('LogcatController supports is:noise and -is:noise in search query', () {
-      final mixedEntries = [
-        createEntry(1, 'I', 'AppController', 'Ready'),
-        createEntry(2, 'D', 'SurfaceFlinger', 'Frame flip'),
-        createEntry(3, 'D', 'WifiService', 'Ping probe'),
-      ];
-      controller.handleMessage(HistoryMessage(mixedEntries));
+    test(
+      'LogcatController supports is:noise and -is:noise in search query',
+      () {
+        final mixedEntries = [
+          createEntry(1, 'I', 'AppController', 'Ready'),
+          createEntry(2, 'D', 'SurfaceFlinger', 'Frame flip'),
+          createEntry(3, 'D', 'WifiService', 'Ping probe'),
+        ];
+        controller.handleMessage(HistoryMessage(mixedEntries));
 
-      // Querying is:noise explicitly shows noise lines
-      controller.setSearch('is:noise');
-      expect(controller.visible.length, 2);
-      expect(
-        controller.visible.map((e) => e.tag),
-        containsAll(['SurfaceFlinger', 'WifiService']),
-      );
+        // Querying is:noise explicitly shows noise lines
+        controller.setSearch('is:noise');
+        expect(controller.visible.length, 2);
+        expect(
+          controller.visible.map((e) => e.tag),
+          containsAll(['SurfaceFlinger', 'WifiService']),
+        );
 
-      // Querying -is:noise explicitly shows only non-noise lines
-      controller.setSearch('-is:noise');
-      expect(controller.visible.length, 1);
-      expect(controller.visible.first.tag, 'AppController');
-    });
+        // Querying -is:noise explicitly shows only non-noise lines
+        controller.setSearch('-is:noise');
+        expect(controller.visible.length, 1);
+        expect(controller.visible.first.tag, 'AppController');
+      },
+    );
 
     test(
       'LogBatchMessage isolates rebuilds to visibleNotifier and statsNotifier',
@@ -409,47 +420,71 @@ void main() {
   });
 
   group('LogcatController multi-tab single-device support', () {
-    test('multiple tabs on a single device filter shared buffer independently', () {
-      controller.handleMessage(
-        const StatusMessage(
-          status: 'connected',
-          devices: [
-            DeviceInfo(serial: 'dev-1', model: 'Pixel 8', authorized: true),
-          ],
-          activeDevice: 'dev-1',
-        ),
-      );
+    test(
+      'multiple tabs on a single device filter shared buffer independently',
+      () {
+        controller.handleMessage(
+          const StatusMessage(
+            status: 'connected',
+            devices: [
+              DeviceInfo(serial: 'dev-1', model: 'Pixel 8', authorized: true),
+            ],
+            activeDevice: 'dev-1',
+          ),
+        );
 
-      controller.handleMessage(
-        LogBatchMessage([
-          createEntry(1, 'D', 'AuthTag', 'Login start', pkg: 'com.app.one', pid: 101),
-          createEntry(2, 'E', 'PayTag', 'Payment failed', pkg: 'com.app.two', pid: 202),
-          createEntry(3, 'I', 'AuthTag', 'Login ok', pkg: 'com.app.one', pid: 101),
-        ], serial: 'dev-1'),
-      );
+        controller.handleMessage(
+          LogBatchMessage([
+            createEntry(
+              1,
+              'D',
+              'AuthTag',
+              'Login start',
+              pkg: 'com.app.one',
+              pid: 101,
+            ),
+            createEntry(
+              2,
+              'E',
+              'PayTag',
+              'Payment failed',
+              pkg: 'com.app.two',
+              pid: 202,
+            ),
+            createEntry(
+              3,
+              'I',
+              'AuthTag',
+              'Login ok',
+              pkg: 'com.app.one',
+              pid: 101,
+            ),
+          ], serial: 'dev-1'),
+        );
 
-      // Tab 1 filters com.app.one
-      controller.setFilterPackage('com.app.one');
-      expect(controller.visible.length, 2);
-      expect(controller.visible.every((e) => e.pkg == 'com.app.one'), isTrue);
+        // Tab 1 filters com.app.one
+        controller.setFilterPackage('com.app.one');
+        expect(controller.visible.length, 2);
+        expect(controller.visible.every((e) => e.pkg == 'com.app.one'), isTrue);
 
-      // Open Tab 2 on the same device and filter errors / com.app.two
-      final tab1Id = controller.activeTabId;
-      final tab2Id = controller.addTab(deviceSerial: 'dev-1');
-      expect(controller.logTabs.length, 2);
-      expect(controller.activeTabId, tab2Id);
-      expect(controller.visible.length, 3);
+        // Open Tab 2 on the same device and filter errors / com.app.two
+        final tab1Id = controller.activeTabId;
+        final tab2Id = controller.addTab(deviceSerial: 'dev-1');
+        expect(controller.logTabs.length, 2);
+        expect(controller.activeTabId, tab2Id);
+        expect(controller.visible.length, 3);
 
-      controller.setMinLevel('E');
-      expect(controller.visible.length, 1);
-      expect(controller.visible.first.tag, 'PayTag');
+        controller.setMinLevel('E');
+        expect(controller.visible.length, 1);
+        expect(controller.visible.first.tag, 'PayTag');
 
-      // Switching back to Tab 1 restores its package filter & results
-      controller.selectTab(tab1Id);
-      expect(controller.pkgController.text, 'com.app.one');
-      expect(controller.minLevel, 'V');
-      expect(controller.visible.length, 2);
-    });
+        // Switching back to Tab 1 restores its package filter & results
+        controller.selectTab(tab1Id);
+        expect(controller.pkgController.text, 'com.app.one');
+        expect(controller.minLevel, 'V');
+        expect(controller.visible.length, 2);
+      },
+    );
 
     test('pausing one tab does not pause sibling live tab on same device', () {
       controller.handleMessage(
@@ -590,164 +625,229 @@ void main() {
       expect(restored.wrap, isFalse);
     });
 
-    test('split view streams two tabs simultaneously and supports focus, resize, reorder', () {
-      controller.handleMessage(
-        const StatusMessage(
-          status: 'connected',
-          devices: [DeviceInfo(serial: 'dev-1', authorized: true)],
-          activeDevice: 'dev-1',
-        ),
-      );
+    test(
+      'split view streams two tabs simultaneously and supports focus, resize, reorder',
+      () {
+        controller.handleMessage(
+          const StatusMessage(
+            status: 'connected',
+            devices: [DeviceInfo(serial: 'dev-1', authorized: true)],
+            activeDevice: 'dev-1',
+          ),
+        );
 
-      final tab1Id = controller.activeTabId;
-      controller.setFilterPackage('com.app.one');
+        final tab1Id = controller.activeTabId;
+        controller.setFilterPackage('com.app.one');
 
-      final tab2Id = controller.addTab(deviceSerial: 'dev-1');
-      controller.setMinLevel('E');
+        final tab2Id = controller.addTab(deviceSerial: 'dev-1');
+        controller.setMinLevel('E');
 
-      // Reorder tab2 before tab1
-      controller.reorderTab(tab2Id, 0);
-      expect(controller.logTabs.first.id, tab2Id);
-      expect(controller.logTabs.last.id, tab1Id);
+        // Reorder tab2 before tab1
+        controller.reorderTab(tab2Id, 0);
+        expect(controller.logTabs.first.id, tab2Id);
+        expect(controller.logTabs.last.id, tab1Id);
 
-      // Split horizontally showing tab2 (left) and tab1 (right)
-      controller.selectTab(tab2Id);
-      controller.splitWithTab(tab1Id, LogSplitAxis.horizontal);
-      expect(controller.isSplit, isTrue);
-      expect(controller.primaryTab.id, tab2Id);
-      expect(controller.secondaryTab?.id, tab1Id);
-      expect(controller.focusedPane, 1);
+        // Split horizontally showing tab2 (left) and tab1 (right)
+        controller.selectTab(tab2Id);
+        controller.splitWithTab(tab1Id, LogSplitAxis.horizontal);
+        expect(controller.isSplit, isTrue);
+        expect(controller.primaryTab.id, tab2Id);
+        expect(controller.secondaryTab?.id, tab1Id);
+        expect(controller.focusedPane, 1);
 
-      // Resize split ratio (clamped 0.2..0.8)
-      controller.setSplitRatio(0.95);
-      expect(controller.splitRatio, 0.8);
-      controller.setSplitRatio(0.35);
-      expect(controller.splitRatio, 0.35);
+        // Resize split ratio (clamped 0.2..0.8)
+        controller.setSplitRatio(0.95);
+        expect(controller.splitRatio, 0.8);
+        controller.setSplitRatio(0.35);
+        expect(controller.splitRatio, 0.35);
 
-      // Incoming batch updates BOTH split panes simultaneously with independent filters
-      controller.handleMessage(
-        LogBatchMessage([
-          createEntry(1, 'D', 'TagA', 'Debug app1', pkg: 'com.app.one', pid: 101),
-          createEntry(2, 'E', 'TagB', 'Error app2', pkg: 'com.app.two', pid: 202),
-          createEntry(3, 'E', 'TagA', 'Error app1', pkg: 'com.app.one', pid: 101),
-        ], serial: 'dev-1'),
-      );
+        // Incoming batch updates BOTH split panes simultaneously with independent filters
+        controller.handleMessage(
+          LogBatchMessage([
+            createEntry(
+              1,
+              'D',
+              'TagA',
+              'Debug app1',
+              pkg: 'com.app.one',
+              pid: 101,
+            ),
+            createEntry(
+              2,
+              'E',
+              'TagB',
+              'Error app2',
+              pkg: 'com.app.two',
+              pid: 202,
+            ),
+            createEntry(
+              3,
+              'E',
+              'TagA',
+              'Error app1',
+              pkg: 'com.app.one',
+              pid: 101,
+            ),
+          ], serial: 'dev-1'),
+        );
 
-      // Pane 0 (tab2: minLevel E) sees both errors (2 lines)
-      expect(controller.primaryVisible.length, 2);
-      // Pane 1 (tab1: package com.app.one) sees both app.one lines (2 lines: Debug + Error)
-      expect(controller.secondaryVisible.length, 2);
-      expect(
-        controller.secondaryVisible.every((e) => e.pkg == 'com.app.one'),
-        isTrue,
-      );
+        // Pane 0 (tab2: minLevel E) sees both errors (2 lines)
+        expect(controller.primaryVisible.length, 2);
+        // Pane 1 (tab1: package com.app.one) sees both app.one lines (2 lines: Debug + Error)
+        expect(controller.secondaryVisible.length, 2);
+        expect(
+          controller.secondaryVisible.every((e) => e.pkg == 'com.app.one'),
+          isTrue,
+        );
 
-      // Focusing pane 0 switches activeTabId & top bar fields to tab2
-      controller.focusPane(0);
-      expect(controller.focusedPane, 0);
-      expect(controller.activeTabId, tab2Id);
-      expect(controller.minLevel, 'E');
+        // Focusing pane 0 switches activeTabId & top bar fields to tab2
+        controller.focusPane(0);
+        expect(controller.focusedPane, 0);
+        expect(controller.activeTabId, tab2Id);
+        expect(controller.minLevel, 'E');
 
-      controller.closeSplit();
-      expect(controller.isSplit, isFalse);
-      expect(controller.activeTabId, tab2Id);
-    });
+        controller.closeSplit();
+        expect(controller.isSplit, isFalse);
+        expect(controller.activeTabId, tab2Id);
+      },
+    );
 
-    test('skips redundant StatusMessage and empty-match LogBatchMessage rebuilds', () {
-      const status = StatusMessage(
+    test('lines logged before a new PID was known appear once it is', () {
+      StatusMessage status(int? pid) => StatusMessage(
         status: 'connected',
-        package: 'com.app.one',
-        pid: 101,
-        devices: [DeviceInfo(serial: 'dev-1', model: 'Pixel 8', authorized: true)],
+        devices: const [
+          DeviceInfo(serial: 'dev-1', model: 'Pixel 8', authorized: true),
+        ],
         activeDevice: 'dev-1',
         serial: 'dev-1',
+        packagePids: {
+          'dev-1': {'com.app.one': pid},
+        },
       );
-      controller.handleMessage(status);
+      controller.pkgController.text = 'com.app.one';
+      controller.applyPackage();
+      controller.handleMessage(status(null));
 
-      var controllerNotifications = 0;
-      controller.addListener(() => controllerNotifications++);
-
-      // Identical heartbeat status must not rebuild UI
-      controller.handleMessage(status);
-      expect(controllerNotifications, 0);
-
-      // Batch where 0 lines match minLevel 'E' must not fire visibleNotifier
-      controller.setMinLevel('E');
-      var visibleNotifications = 0;
-      controller.visibleNotifier.addListener(() => visibleNotifications++);
-
+      // The app just started: the bridge cannot name its process yet.
       controller.handleMessage(
         LogBatchMessage([
-          createEntry(1, 'D', 'AppTag', 'Filtered debug line'),
-          createEntry(2, 'I', 'AppTag', 'Filtered info line'),
+          createEntry(1, 'I', 'Boot', 'first line', pid: 555),
+          createEntry(2, 'I', 'Other', 'unrelated', pid: 777),
         ], serial: 'dev-1'),
       );
-      expect(visibleNotifications, 0);
+      expect(controller.visible, isEmpty);
+
+      controller.handleMessage(status(555));
+      expect(controller.appPid, 555);
+      expect(controller.visible.map((e) => e.msg), ['first line']);
     });
 
-    test('tab switching incrementally syncs delta lines and skips unchanged recomputes', () {
-      controller.handleMessage(
-        const StatusMessage(
+    test(
+      'skips redundant StatusMessage and empty-match LogBatchMessage rebuilds',
+      () {
+        const status = StatusMessage(
           status: 'connected',
-          devices: [DeviceInfo(serial: 'dev-1', authorized: true)],
+          package: 'com.app.one',
+          pid: 101,
+          devices: [
+            DeviceInfo(serial: 'dev-1', model: 'Pixel 8', authorized: true),
+          ],
           activeDevice: 'dev-1',
           serial: 'dev-1',
-        ),
-      );
-      controller.handleMessage(
-        LogBatchMessage([
-          createEntry(1, 'I', 'App', 'Initial line'),
-        ], serial: 'dev-1'),
-      );
+        );
+        controller.handleMessage(status);
 
-      final tab1Id = controller.activeTabId;
-      final tab2Id = controller.addTab(deviceSerial: 'dev-1');
-      expect(controller.visible.length, 1);
+        var controllerNotifications = 0;
+        controller.addListener(() => controllerNotifications++);
 
-      // Append a new line while Tab 1 is inactive
-      controller.handleMessage(
-        LogBatchMessage([
-          createEntry(2, 'I', 'App', 'Delta line'),
-        ], serial: 'dev-1'),
-      );
-      expect(controller.visible.length, 2);
+        // Identical heartbeat status must not rebuild UI
+        controller.handleMessage(status);
+        expect(controllerNotifications, 0);
 
-      // Switching back to Tab 1 picks up only the delta line
-      controller.selectTab(tab1Id);
-      expect(controller.visible.length, 2);
-      expect(controller.visible.last.seq, 2);
+        // Batch where 0 lines match minLevel 'E' must not fire visibleNotifier
+        controller.setMinLevel('E');
+        var visibleNotifications = 0;
+        controller.visibleNotifier.addListener(() => visibleNotifications++);
 
-      // Switching back to Tab 2 when unchanged does not trigger visibleNotifier
-      var tab2VisibleUpdates = 0;
-      controller.logTabs[1].visibleNotifier.addListener(
-        () => tab2VisibleUpdates++,
-      );
-      controller.selectTab(tab2Id);
-      expect(tab2VisibleUpdates, 0);
-    });
+        controller.handleMessage(
+          LogBatchMessage([
+            createEntry(1, 'D', 'AppTag', 'Filtered debug line'),
+            createEntry(2, 'I', 'AppTag', 'Filtered info line'),
+          ], serial: 'dev-1'),
+        );
+        expect(visibleNotifications, 0);
+      },
+    );
 
-    test('tabs are not persisted across sessions and legacy saved tabs are cleared', () async {
-      SharedPreferences.setMockInitialValues({
-        'ThruWire.log_tabs': '[{"id":"tab_27","title":"Logcat 27"}]',
-        'ThruWire.active_log_tab': 'tab_27',
-      });
+    test(
+      'tab switching incrementally syncs delta lines and skips unchanged recomputes',
+      () {
+        controller.handleMessage(
+          const StatusMessage(
+            status: 'connected',
+            devices: [DeviceInfo(serial: 'dev-1', authorized: true)],
+            activeDevice: 'dev-1',
+            serial: 'dev-1',
+          ),
+        );
+        controller.handleMessage(
+          LogBatchMessage([
+            createEntry(1, 'I', 'App', 'Initial line'),
+          ], serial: 'dev-1'),
+        );
 
-      await clearSavedLogTabs();
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('ThruWire.log_tabs'), isNull);
-      expect(prefs.getString('ThruWire.active_log_tab'), isNull);
+        final tab1Id = controller.activeTabId;
+        final tab2Id = controller.addTab(deviceSerial: 'dev-1');
+        expect(controller.visible.length, 1);
 
-      expect(controller.logTabs.length, 1);
-      expect(controller.logTabs.first.id, 'tab_1');
-      expect(controller.logTabs.first.title, 'Logcat 1');
+        // Append a new line while Tab 1 is inactive
+        controller.handleMessage(
+          LogBatchMessage([
+            createEntry(2, 'I', 'App', 'Delta line'),
+          ], serial: 'dev-1'),
+        );
+        expect(controller.visible.length, 2);
 
-      final secondId = controller.addTab();
-      expect(secondId, 'tab_2');
-      expect(controller.logTabs.last.title, 'Logcat 2');
+        // Switching back to Tab 1 picks up only the delta line
+        controller.selectTab(tab1Id);
+        expect(controller.visible.length, 2);
+        expect(controller.visible.last.seq, 2);
 
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-      expect(prefs.getString('ThruWire.log_tabs'), isNull);
-      expect(prefs.getString('ThruWire.active_log_tab'), isNull);
-    });
+        // Switching back to Tab 2 when unchanged does not trigger visibleNotifier
+        var tab2VisibleUpdates = 0;
+        controller.logTabs[1].visibleNotifier.addListener(
+          () => tab2VisibleUpdates++,
+        );
+        controller.selectTab(tab2Id);
+        expect(tab2VisibleUpdates, 0);
+      },
+    );
+
+    test(
+      'tabs are not persisted across sessions and legacy saved tabs are cleared',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'ThruWire.log_tabs': '[{"id":"tab_27","title":"Logcat 27"}]',
+          'ThruWire.active_log_tab': 'tab_27',
+        });
+
+        await clearSavedLogTabs();
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('ThruWire.log_tabs'), isNull);
+        expect(prefs.getString('ThruWire.active_log_tab'), isNull);
+
+        expect(controller.logTabs.length, 1);
+        expect(controller.logTabs.first.id, 'tab_1');
+        expect(controller.logTabs.first.title, 'Logcat 1');
+
+        final secondId = controller.addTab();
+        expect(secondId, 'tab_2');
+        expect(controller.logTabs.last.title, 'Logcat 2');
+
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(prefs.getString('ThruWire.log_tabs'), isNull);
+        expect(prefs.getString('ThruWire.active_log_tab'), isNull);
+      },
+    );
   });
 }

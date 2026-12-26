@@ -48,23 +48,35 @@ void main() {
       expect(containsIgnoreCase('CaféMenu', 'café'), isTrue);
     });
 
-    test('matchesTagAndMessage handles single, multi-word, regex, and negation', () {
-      final simple = LogQuery('auth').terms.single;
-      expect(simple.matchesTagAndMessage('AuthService', 'Login ok'), isTrue);
-      expect(simple.matchesTagAndMessage('Network', 'User auth failed'), isTrue);
-      expect(simple.matchesTagAndMessage('Network', 'Ping ok'), isFalse);
+    test(
+      'matchesTagAndMessage handles single, multi-word, regex, and negation',
+      () {
+        final simple = LogQuery('auth').terms.single;
+        expect(simple.matchesTagAndMessage('AuthService', 'Login ok'), isTrue);
+        expect(
+          simple.matchesTagAndMessage('Network', 'User auth failed'),
+          isTrue,
+        );
+        expect(simple.matchesTagAndMessage('Network', 'Ping ok'), isFalse);
 
-      final multiWord = LogQuery('"AuthService Login"').terms.single;
-      expect(multiWord.matchesTagAndMessage('AuthService', 'Login ok'), isTrue);
-      expect(multiWord.matchesTagAndMessage('AuthService', 'Logout'), isFalse);
+        final multiWord = LogQuery('"AuthService Login"').terms.single;
+        expect(
+          multiWord.matchesTagAndMessage('AuthService', 'Login ok'),
+          isTrue,
+        );
+        expect(
+          multiWord.matchesTagAndMessage('AuthService', 'Logout'),
+          isFalse,
+        );
 
-      final negated = LogQuery('-noise').terms.single;
-      expect(negated.matchesTagAndMessage('Tag', 'clean msg'), isTrue);
-      expect(negated.matchesTagAndMessage('Tag', 'NOISE msg'), isFalse);
+        final negated = LogQuery('-noise').terms.single;
+        expect(negated.matchesTagAndMessage('Tag', 'clean msg'), isTrue);
+        expect(negated.matchesTagAndMessage('Tag', 'NOISE msg'), isFalse);
 
-      final regex = LogQuery(r'Tag.*failed', useRegex: true).terms.single;
-      expect(regex.matchesTagAndMessage('TagOne', 'request failed'), isTrue);
-      expect(regex.matchesTagAndMessage('TagOne', 'request ok'), isFalse);
-    });
+        final regex = LogQuery(r'Tag.*failed', useRegex: true).terms.single;
+        expect(regex.matchesTagAndMessage('TagOne', 'request failed'), isTrue);
+        expect(regex.matchesTagAndMessage('TagOne', 'request ok'), isFalse);
+      },
+    );
   });
 }

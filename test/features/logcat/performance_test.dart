@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thruwire/core/constants.dart';
 import 'package:thruwire/features/logcat/logcat_controller.dart';
-import 'package:thruwire/features/logcat/models/log_entry.dart';
+import 'package:thruwire/protocol/models/log_entry.dart';
 import 'package:thruwire/protocol/messages.dart';
 
 void main() {
@@ -227,10 +227,10 @@ void main() {
         controller.handleMessage(HistoryMessage(fullBuffer));
 
         final stopwatch = Stopwatch()..start();
-        final exportString = await controller.exportLogs();
+        final exported = controller.formatLogsForTab(controller.activeTabId);
         stopwatch.stop();
 
-        expect(exportString, isNotNull);
+        expect('\n'.allMatches(exported).length, controller.visible.length);
         expect(
           stopwatch.elapsedMilliseconds,
           lessThan(350),

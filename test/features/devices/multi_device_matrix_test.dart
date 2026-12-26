@@ -3,16 +3,16 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:thruwire/features/devices/models/device_info.dart';
+import 'package:thruwire/protocol/models/device_info.dart';
 import 'package:thruwire/features/devices/widgets/device_tab_bar.dart';
 import 'package:thruwire/features/logcat/logcat_controller.dart';
-import 'package:thruwire/features/logcat/models/log_entry.dart';
+import 'package:thruwire/protocol/models/log_entry.dart';
 import 'package:thruwire/features/mirroring/capture_service.dart';
 import 'package:thruwire/features/mirroring/mirror_controller.dart';
 import 'package:thruwire/features/mirroring/services/capture_client.dart';
 import 'package:thruwire/features/mirroring/widgets/multi_screen_grid.dart';
 import 'package:thruwire/protocol/messages.dart';
-import 'package:thruwire/src/palette.dart';
+import 'package:thruwire/core/theme/palette.dart';
 
 final Uint8List _validPng = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',

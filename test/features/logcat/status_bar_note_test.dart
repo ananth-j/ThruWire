@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thruwire/features/logcat/widgets/status_bar.dart';
-import 'package:thruwire/src/palette.dart';
+import 'package:thruwire/core/theme/palette.dart';
 
 Widget _host(Widget child, {double width = 1280}) => MaterialApp(
   theme: buildAppTheme(Brightness.dark, kDarkModernPalette),

@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thruwire/features/devices/device_controller.dart';
-import 'package:thruwire/features/devices/models/device_info.dart';
+import 'package:thruwire/protocol/models/device_info.dart';
 import 'package:thruwire/features/logcat/logcat_controller.dart'
     show LogSplitAxis, LogcatController;
-import 'package:thruwire/features/logcat/models/log_entry.dart';
+import 'package:thruwire/protocol/models/log_entry.dart';
 import 'package:thruwire/features/logcat/models/log_tab_state.dart';
 import 'package:thruwire/features/logcat/models/noise_filter.dart';
 import 'package:thruwire/features/logcat/widgets/left_vertical_toolbar.dart';
@@ -15,8 +15,8 @@ import 'package:thruwire/features/logcat/widgets/log_table_view.dart';
 import 'package:thruwire/features/logcat/widgets/status_bar.dart';
 import 'package:thruwire/features/logcat/widgets/top_filter_bar.dart';
 import 'package:thruwire/protocol/messages.dart';
-import 'package:thruwire/src/column_config.dart';
-import 'package:thruwire/src/palette.dart';
+import 'package:thruwire/features/logcat/models/column_config.dart';
+import 'package:thruwire/core/theme/palette.dart';
 
 Widget wrapWithTheme(Widget child) {
   return MaterialApp(
@@ -381,10 +381,7 @@ void main() {
         expect(toggledSplit, LogSplitAxis.horizontal);
 
         // Context menu Split Right triggers onSplitWithTab
-        await tester.tapAt(
-          tester.getCenter(find.text('Errors')),
-          buttons: 2,
-        );
+        await tester.tapAt(tester.getCenter(find.text('Errors')), buttons: 2);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Split Right (Side-by-Side)'));
         await tester.pumpAndSettle();
