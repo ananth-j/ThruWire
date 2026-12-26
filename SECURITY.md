@@ -35,9 +35,13 @@ ThruWire interacts with host operating system tools (`adb`, `scrcpy`) to stream 
 ### 1. Loopback-Only Binding
 The Dart bridge server strictly binds to the IPv4 loopback address (`127.0.0.1`). It refuses connections from external network interfaces (`0.0.0.0`), preventing unauthorized network-adjacent devices from accessing ADB or log streams.
 
-### 2. Origin Header Validation (CSWSH Protection)
+### 2. Origin, Host & Method Checks (CSWSH, CSRF and DNS Rebinding Protection)
 To protect against **Cross-Site WebSocket Hijacking (CSWSH)** and unauthorized browser-based requests, the server checks the HTTP `Origin:` header on WebSocket upgrade (`/ws`) and HTTP API endpoints.
 Requests originating from external domains (e.g. `https://malicious-website.com`) are immediately rejected with `403 Forbidden`. Only local loopback origins (`localhost`, `127.0.0.1`, `::1`) and native non-browser clients (which omit `Origin`) are accepted.
+
+Browsers omit `Origin` on simple cross-site GETs (an `<img>` tag, for example), so two more checks back this up:
+- Every endpoint that changes something or acts on a device accepts only `POST`, which browsers always send with an `Origin` when it is cross-site. Other methods receive `405 Method Not Allowed`.
+- Requests whose `Host:` header is not a loopback name receive `403 Forbidden`. This blocks DNS rebinding, where a website makes its own domain resolve to `127.0.0.1`.
 
 ### 3. Session Token Authentication
 For multi-user environments or shared workstations, the bridge server can be started with token authentication:
@@ -80,3 +84,10 @@ macOS mirroring bypasses the bridge, so the bridge token and `Origin` checks do 
 - The device-side server is `scrcpy-server`, pushed to `/data/local/tmp/scrcpy-server.jar` and run with shell privileges, the same as scrcpy does.
 
 Do not run the mirror pane on a shared multi-user machine where other local users are not trusted.
+
+### 8. Downloaded Tools
+ThruWire downloads `adb` and `scrcpy` only when the user clicks the button for it.
+- Version, size and SHA-256 of each file are part of the app (`tool_packages.dart`). A file that does not match is deleted before it is unpacked or run. This also covers the third-party mirror used when GitHub cannot be reached; `adb` is only ever downloaded from Google.
+- Archives with paths that lead outside the target folder are refused, and links in them are skipped.
+- Tools go into the user's own ThruWire folder. No admin rights are requested.
+- ThruWire does not update these tools by itself. A new version comes with a new version of ThruWire.

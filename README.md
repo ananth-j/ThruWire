@@ -39,10 +39,10 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 - **High-Throughput Logcat**: Virtualized 60 FPS table with fixed row extents, incremental search, regex matching, PID tracking, and bounded log buffers (3,000 lines on the bridge and 8,000 lines in the UI).
 - **Hardware-Accelerated Screen Mirroring**: Touch-interactive mirror of the device screen. macOS decodes in-app with VideoToolbox and supports tap, drag, scroll and Back/Home/Recents; Windows and Linux use the scrcpy window, which handles its own input.
 - **In-App Screen Mirroring (macOS)**: The device screen renders inside the app window. ThruWire runs `scrcpy-server` on the device and decodes the H.264 stream with VideoToolbox (hardware) into a Flutter texture. Windows hosts scrcpy's window inside the mirror pane, and Linux opens scrcpy in its own window.
-- **Native MP4 Screen Recording**: Initiates on-device hardware `screenrecord`, terminates cleanly with `SIGINT` (`pkill -2 screenrecord`) for fully playable MP4 containers, and pulls directly to disk.
+- **Native MP4 Screen Recording**: Initiates on-device hardware `screenrecord`, terminates cleanly with `SIGINT` (`pkill -2 screenrecord`) for fully playable MP4 containers, and pulls directly to disk. A recording that reaches Android's 3-minute limit is saved automatically.
 - **One-Click Screenshots**: Captures lossless PNG screenshots from `screencap -p` and triggers native file saving.
 - **Multi-Device Matrix & Tabs**: Connect 2–4 devices simultaneously with per-device tab isolation, side-by-side grid view, and a strict 2-window concurrency hard cap (`kMaxConcurrentScrcpyWindows = 2`) to prevent host saturation.
-- **Security-Hardened**: Loopback-only binding (`127.0.0.1`), Origin header validation against Cross-Site WebSocket Hijacking (CSWSH), device serial whitelisting, and optional token-based authentication.
+- **Security-Hardened**: Loopback-only binding (`127.0.0.1`), `Origin` and `Host` checks against Cross-Site WebSocket Hijacking (CSWSH) and DNS rebinding, POST-only actions, device serial whitelisting, and optional token-based authentication.
 
 ---
 
@@ -62,12 +62,24 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 
 1. **Flutter SDK** (3.29+, with Dart 3.7+)
 2. **Android Platform Tools (`adb`)**
-   - Automatically discovered from `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or default SDK directories.
+   - Automatically discovered from `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, default SDK directories, or Homebrew, winget, Scoop and Chocolatey. One that does not run is skipped.
+   - If there is none, the app offers to download it from Google (8 to 17 MB, no admin password). Google publishes no `adb` for Linux on ARM; install it there with your package manager.
 3. Connected Android device with **USB Debugging enabled** or an active Android Virtual Device (AVD).
-4. **`scrcpy`** (provides the `scrcpy-server` file for mirroring). Install it from the in-app prompt, or set `SCRCPY_SERVER_PATH` (and `SCRCPY_SERVER_VERSION`) to point at an existing copy. On Windows and Linux the `scrcpy` client is used for the mirror window.
+4. **`scrcpy`**, on Windows and Linux only, for the mirror window. Install it from the in-app prompt. The macOS app contains the one file it needs (`scrcpy-server`); set `SCRCPY_SERVER_PATH` (and `SCRCPY_SERVER_VERSION`) to use another copy.
+5. **Linux**: your user needs permission to open the phone over USB. On Ubuntu and Debian, `sudo apt install android-sdk-platform-tools-common` sets that up. The app shows this when a phone is blocked.
+6. **Windows**: some phones need the USB driver of their maker.
 
 > [!NOTE]
-> **Distribution & Licensing Notice**: ThruWire does not bundle Google's Android SDK platform-tools (`adb`) or `scrcpy` binaries due to Google SDK licensing terms. ThruWire discovers your existing local tools automatically.
+> **Distribution & Licensing Notice**: ThruWire does not bundle Google's Android SDK platform-tools (`adb`) due to Google SDK licensing terms. It uses your existing copy, or downloads one from Google after you accept [the terms](https://developer.android.com/studio/terms). The macOS app contains the unmodified `scrcpy-server` file from [scrcpy](https://github.com/Genymobile/scrcpy) (Apache License 2.0).
+
+---
+
+### Opening the macOS app the first time
+
+The app is not notarized by Apple, so macOS blocks its first launch. Move it to Applications and open it once, then:
+
+- **macOS 15 or later**: System Settings → Privacy & Security → **Open Anyway**.
+- **macOS 10.15 to 14**: right-click the app → **Open** → **Open**.
 
 ---
 
@@ -83,8 +95,6 @@ flutter run -d windows    # or macos / linux
 *(Optional) You can also run the bridge independently from the command line:*
 ```bash
 dart run bin/server.dart
-macos/
-└── Runner/NativeMirrorPlugin.swift # VideoToolbox H.264 decoder + Flutter texture for in-app mirroring
 ```
 
 ### Choosing the bridge port
@@ -101,17 +111,20 @@ When the app starts it looks at that port first:
 
 - **A ThruWire bridge is already there** (identified through `GET /api/health`): the app uses it instead of starting its own.
 - **Another program holds the port**: the app starts its bridge on a free port instead and shows a note in the status bar (`Port 8080 is in use by another program; bridge is on port 51234`). It never connects to the other program.
+- **A ThruWire bridge with another protocol version is there**: the app does not use it and starts its own on a free port.
 - **The connection drops**: the app retries with exponential backoff (1 s, 2 s, 4 s, 8 s, then every 10 s) and starts a fresh embedded bridge if its own has died.
 
 The variable is read from the environment of whatever starts the app, so an app opened from Finder or the Start menu does not see one exported in a terminal.
 
 A bridge started with `--auth`/`--token` is not picked up by the app, which does not send tokens, so the app starts its own.
 
+Quitting the app stops the bridge it started, along with that bridge's adb and scrcpy processes. A bridge you started yourself keeps running.
+
 ---
 
 ## 🔒 Security & Authentication
 
-By default, ThruWire binds strictly to `127.0.0.1` and verifies the `Origin` header.
+By default, ThruWire binds strictly to `127.0.0.1`, verifies the `Origin` and `Host` headers, and accepts actions only as `POST`.
 
 For shared or multi-user workstations, enable session token authentication:
 ```bash
@@ -124,25 +137,35 @@ dart run bin/server.dart --token my-secret-token
 
 Clients authenticate via `?token=<secret>` or HTTP header `X-Auth-Token: <secret>`. See [SECURITY.md](SECURITY.md) for full details.
 
+Scripts that call the bridge must use `POST` for anything that acts on a device; `GET` gets `405`:
+```bash
+curl -X POST "http://127.0.0.1:8080/api/input?action=key&keyCode=3"   # Home button
+```
+See [PROTOCOL.md](docs/PROTOCOL.md) for every endpoint.
+
 ---
 
 ## 📁 Repository Structure
 
 ```text
 lib/
-├── main.dart                  # App entry point & dependency initialization
-├── protocol/                  # Typed communication contract (messages & commands)
+├── main.dart                  # App entry point
+├── app.dart                   # Root widget; starts and stops the bridge with the app
+├── core/                      # Theme, constants & shared utilities
+├── protocol/                  # Typed communication contract, used by both app & bridge
 ├── features/
 │   ├── logcat/                # Virtualized log table, search, filters & presets
 │   ├── mirroring/             # In-app mirror renderer (macOS), live screen canvas, capture toolbar & multi-grid
 │   └── devices/               # Device discovery, status & tab bars
-├── bridge/                    # Bridge server, process runners & session isolation
+└── bridge/                    # Bridge server, client connection, process runners & session isolation
+macos/
+└── Runner/NativeMirrorPlugin.swift # VideoToolbox H.264 decoder + Flutter texture for in-app mirroring
 bin/
 └── server.dart                # Standalone CLI bridge server
 docs/
 ├── ARCHITECTURE.md            # Architectural deep-dive & design patterns
 └── PROTOCOL.md                # WebSocket & HTTP API contract specification
-test/                          # Comprehensive unit & integration test suite (130 tests)
+test/                          # Unit & integration test suite
 ```
 
 ---
@@ -153,7 +176,7 @@ ThruWire maintains a 100% test pass rate with zero analyzer warnings:
 
 ```bash
 # Run unit & integration tests
-flutter test
+flutter test                 # needs no phone, and does not touch one that is plugged in
 
 # Verify static analysis
 flutter analyze --fatal-infos
