@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/column_config.dart';
-import '../../../src/palette.dart';
+import '../models/column_config.dart';
+import '../../../core/theme/palette.dart';
 
 /// Opens the dialog to configure visible logcat table columns.
 Future<void> showColumnConfigDialog({

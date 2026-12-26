@@ -1,5 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
+/// Where exports are written instead of the Downloads folder, so that tests
+/// never leave files in it.
+@visibleForTesting
+String? exportDirectoryOverride;
+
 /// Writes [content] to the platform Downloads folder and returns the path
 /// written to, falling back to the home directory if Downloads doesn't exist.
 Future<String> exportLog(String content, String filename) async {
@@ -152,6 +159,9 @@ Future<void> _runClipboardCommand(
 }
 
 String _downloadsDir() {
+  final override = exportDirectoryOverride;
+  if (override != null) return override;
+
   final home =
       Platform.isWindows
           ? (Platform.environment['USERPROFILE'] ?? '.')

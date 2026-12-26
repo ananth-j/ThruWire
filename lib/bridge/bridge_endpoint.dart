@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../protocol/messages.dart' show kProtocolVersion;
 import 'server/bridge_server.dart' show kBridgeAppId;
 
 /// Port the bridge uses unless told otherwise.
@@ -23,12 +24,13 @@ int configuredBridgePort({Map<String, String>? environment}) =>
     parseBridgePort((environment ?? Platform.environment)[kBridgePortEnvVar]) ??
     kDefaultBridgePort;
 
-/// True if a ThruWire bridge is answering on [host]:[port].
+/// True if a ThruWire bridge this client can talk to is answering on
+/// [host]:[port].
 ///
 /// "Something accepts connections" is not enough: another program may hold
 /// the port. This asks `GET /api/health` and checks the bridge's identity.
-/// Never throws; any failure (refused, timeout, wrong app, auth required)
-/// means "not a bridge we can use".
+/// Never throws; any failure (refused, timeout, wrong app, auth required, a
+/// different protocol version) means "not a bridge we can use".
 Future<bool> probeBridge(
   int port, {
   String host = '127.0.0.1',
@@ -48,7 +50,9 @@ Future<bool> probeBridge(
     }
     final body = await utf8.decoder.bind(res).join().timeout(timeout);
     final json = jsonDecode(body);
-    return json is Map && json['app'] == kBridgeAppId;
+    return json is Map &&
+        json['app'] == kBridgeAppId &&
+        json['protocolVersion'] == kProtocolVersion;
   } catch (_) {
     return false;
   } finally {

@@ -20,6 +20,33 @@ class LogQuery {
   late final bool hasNoiseTerm;
 
   bool get isEmpty => terms.isEmpty;
+
+  /// Whether any term has to be matched by [regexTermsMatch].
+  late final bool hasRegexTerm = terms.any((t) => t.runsUserRegex);
+
+  /// Evaluates only the terms that run a user's regular expression. This can
+  /// take arbitrarily long, so call it off the UI isolate.
+  bool regexTermsMatch({
+    required String tag,
+    required String msg,
+    required String? pkg,
+    required int pid,
+    required int? appPid,
+    required String package,
+  }) {
+    for (final term in terms) {
+      if (!term.runsUserRegex) continue;
+      final matched = switch (term.field) {
+        'tag' => term.matches(tag),
+        'message' => term.matches(msg),
+        'package' => term.matches(pkg ?? (appPid == pid ? package : '')),
+        'process' => term.matches(pkg ?? (appPid == pid ? package : '$pid')),
+        _ => term.matchesTagAndMessage(tag, msg),
+      };
+      if (!matched) return false;
+    }
+    return true;
+  }
 }
 
 class LogQueryTerm {
@@ -41,6 +68,9 @@ class LogQueryTerm {
   final String _lowerValue;
   final bool _isAscii;
   final bool _hasSpace;
+
+  /// `level` and `is` compare fixed words, so they never need a regex.
+  bool get runsUserRegex => regex && field != 'level' && field != 'is';
 
   bool matches(String candidate) {
     final matched =

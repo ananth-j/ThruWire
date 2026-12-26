@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../../../bridge/server/bridge_server.dart' show findAdbPath;
+import '../../../bridge/server/runners/adb_locator.dart';
 import '../../../bridge/server/runners/scrcpy_resolver.dart';
 import 'scrcpy_protocol.dart';
 
@@ -64,7 +65,22 @@ class NativeMirrorSession {
   bool _sessionFormat = false;
   final List<String> _serverLog = [];
 
-  String get _adb => _adbPath ?? findAdbPath();
+  /// Set by [start] before anything needs adb.
+  late String _adb;
+
+  /// Finds adb and scrcpy-server. The lookups run short processes (`adb
+  /// version`, `which scrcpy`, `scrcpy --version`) and wait for them, which
+  /// would freeze the UI if done here, so they run in their own isolate.
+  static Future<({String adb, String? jar, String? version})> _locateTools(
+    String? adbPath,
+  ) => Isolate.run(() {
+    final jar = ScrcpyResolver.findScrcpyServer();
+    return (
+      adb: adbPath ?? findAdbPath(),
+      jar: jar,
+      version: jar == null ? null : ScrcpyResolver.serverVersionFor(jar),
+    );
+  });
 
   static void _installHandler() {
     if (_handlerInstalled) return;
@@ -84,15 +100,15 @@ class NativeMirrorSession {
   /// Starts the server on the device and begins rendering. Throws
   /// [NativeMirrorException] on failure; state is cleaned up in that case.
   Future<void> start({int maxSize = 1920, int bitRate = 8000000}) async {
-    final jar = ScrcpyResolver.findScrcpyServer();
-    if (jar == null) {
+    final (:adb, :jar, :version) = await _locateTools(_adbPath);
+    _adb = adb;
+    if (jar == null || version == null) {
       throw const NativeMirrorException(
         'scrcpy is not installed on this system. You can install it '
         'automatically in ThruWire.',
         notInstalled: true,
       );
     }
-    final version = ScrcpyResolver.serverVersionFor(jar);
 
     _installHandler();
     try {

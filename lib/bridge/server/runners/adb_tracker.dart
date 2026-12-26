@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../protocol/models/device_info.dart';
 import 'process_runner.dart';
 
 class AdbDeviceEntry {
@@ -13,15 +14,20 @@ class AdbDeviceEntry {
 
   bool get isAuthorized => state == 'device';
 
-  Map<String, dynamic> toJson() => {
-    'serial': serial,
-    'model':
+  /// Linux did not let adb open the USB device.
+  bool get lacksUsbPermission => state == kNoPermissionsState;
+
+  /// This device as clients see it.
+  DeviceInfo toDeviceInfo() => DeviceInfo(
+    serial: serial,
+    model:
         model ??
         (state == 'unauthorized'
             ? 'Unauthorized (Accept USB debugging)'
             : state),
-    'authorized': isAuthorized,
-  };
+    authorized: isAuthorized,
+    state: state,
+  );
 }
 
 /// Tracks connected Android devices via push-based `adb track-devices` stream.
@@ -131,9 +137,26 @@ class AdbTracker {
     }
   }
 
+  static final RegExp _noPermissions = RegExp(r'^(.*?)\s*\bno permissions\b');
+
   static List<AdbDeviceEntry> parseAdbDevicesOutput(String stdout) {
     final devices = <AdbDeviceEntry>[];
     for (final line in stdout.split('\n').skip(1)) {
+      // `<serial> no permissions (<reason>); see [<url>] usb:1-2`. The serial
+      // can be missing or a row of question marks: adb could not read it.
+      final denied = _noPermissions.firstMatch(line.trim());
+      if (denied != null) {
+        final serial = denied.group(1)!.trim();
+        devices.add(
+          AdbDeviceEntry(
+            serial: serial.isEmpty ? 'unknown device' : serial,
+            state: kNoPermissionsState,
+            model: 'No USB permission',
+          ),
+        );
+        continue;
+      }
+
       final parts = line.trim().split(RegExp(r'\s+'));
       if (parts.length < 2) continue;
 

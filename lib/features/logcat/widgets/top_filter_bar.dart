@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants.dart';
-import '../../../src/palette.dart';
-import '../../devices/models/device_info.dart';
+import '../../../core/theme/palette.dart';
+import '../../../protocol/models/device_info.dart';
 import '../../devices/widgets/device_picker.dart';
 import '../models/noise_filter.dart';
 
@@ -24,6 +24,7 @@ class TopFilterBar extends StatelessWidget {
     required this.onDevice,
     this.noiseMode = NoiseFilterMode.reduce,
     this.onNoiseMode,
+    this.regexTooSlow = false,
   });
 
   final TextEditingController searchCtrl;
@@ -40,6 +41,7 @@ class TopFilterBar extends StatelessWidget {
   final ValueChanged<String?> onDevice;
   final NoiseFilterMode noiseMode;
   final ValueChanged<NoiseFilterMode>? onNoiseMode;
+  final bool regexTooSlow;
 
   @override
   Widget build(BuildContext context) {
@@ -73,7 +75,10 @@ class TopFilterBar extends StatelessWidget {
                           const SizedBox(width: 6),
                           Expanded(
                             flex: 3,
-                            child: _processField(palette, width: double.infinity),
+                            child: _processField(
+                              palette,
+                              width: double.infinity,
+                            ),
                           ),
                           const SizedBox(width: 6),
                           _levelDropdown(palette, width: 112),
@@ -115,16 +120,20 @@ class TopFilterBar extends StatelessWidget {
     final isReduced = noiseMode == NoiseFilterMode.reduce;
     final isOnlyNoise = noiseMode == NoiseFilterMode.onlyNoise;
 
-    final Color activeColor = isReduced
-        ? palette.accent
-        : (isOnlyNoise
-            ? (palette.levelColor['W'] ?? Colors.orange)
-            : palette.dim);
-    final Color activeBg = isReduced
-        ? palette.accentBg
-        : (isOnlyNoise
-            ? (palette.levelColor['W'] ?? Colors.orange).withValues(alpha: 0.15)
-            : palette.bg);
+    final Color activeColor =
+        isReduced
+            ? palette.accent
+            : (isOnlyNoise
+                ? (palette.levelColor['W'] ?? Colors.orange)
+                : palette.dim);
+    final Color activeBg =
+        isReduced
+            ? palette.accentBg
+            : (isOnlyNoise
+                ? (palette.levelColor['W'] ?? Colors.orange).withValues(
+                  alpha: 0.15,
+                )
+                : palette.bg);
 
     return PopupMenuButton<NoiseFilterMode>(
       tooltip: 'Filter out repetitive Android system & daemon noise',
@@ -135,113 +144,123 @@ class TopFilterBar extends StatelessWidget {
         borderRadius: BorderRadius.circular(4),
         side: BorderSide(color: palette.border),
       ),
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          value: NoiseFilterMode.reduce,
-          child: Row(
-            children: [
-              Icon(Icons.cleaning_services, size: 14, color: palette.accent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Reduce Noise (Default)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: palette.text,
-                        fontWeight:
-                            isReduced ? FontWeight.w700 : FontWeight.w500,
-                      ),
+      itemBuilder:
+          (context) => [
+            PopupMenuItem(
+              value: NoiseFilterMode.reduce,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.cleaning_services,
+                    size: 14,
+                    color: palette.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Reduce Noise (Default)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.text,
+                            fontWeight:
+                                isReduced ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          'Hides low-level OS, Wi-Fi, BT & compositor spam',
+                          style: TextStyle(fontSize: 10, color: palette.dim),
+                        ),
+                      ],
                     ),
-                    Text(
-                      'Hides low-level OS, Wi-Fi, BT & compositor spam',
-                      style: TextStyle(fontSize: 10, color: palette.dim),
-                    ),
-                  ],
-                ),
+                  ),
+                  if (isReduced)
+                    Icon(Icons.check, size: 14, color: palette.accent),
+                ],
               ),
-              if (isReduced)
-                Icon(Icons.check, size: 14, color: palette.accent),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: NoiseFilterMode.showAll,
-          child: Row(
-            children: [
-              Icon(Icons.format_list_bulleted, size: 14, color: palette.dim),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Show All (Include Noise)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: palette.text,
-                        fontWeight: noiseMode == NoiseFilterMode.showAll
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                      ),
+            ),
+            PopupMenuItem(
+              value: NoiseFilterMode.showAll,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.format_list_bulleted,
+                    size: 14,
+                    color: palette.dim,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Show All (Include Noise)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.text,
+                            fontWeight:
+                                noiseMode == NoiseFilterMode.showAll
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          'Shows raw unfiltered logcat stream',
+                          style: TextStyle(fontSize: 10, color: palette.dim),
+                        ),
+                      ],
                     ),
-                    Text(
-                      'Shows raw unfiltered logcat stream',
-                      style: TextStyle(fontSize: 10, color: palette.dim),
-                    ),
-                  ],
-                ),
+                  ),
+                  if (noiseMode == NoiseFilterMode.showAll)
+                    Icon(Icons.check, size: 14, color: palette.accent),
+                ],
               ),
-              if (noiseMode == NoiseFilterMode.showAll)
-                Icon(Icons.check, size: 14, color: palette.accent),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: NoiseFilterMode.onlyNoise,
-          child: Row(
-            children: [
-              Icon(
-                Icons.filter_alt,
-                size: 14,
-                color: palette.levelColor['W'] ?? Colors.orange,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Only Noise',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: palette.text,
-                        fontWeight:
-                            isOnlyNoise ? FontWeight.w700 : FontWeight.w500,
-                      ),
+            ),
+            PopupMenuItem(
+              value: NoiseFilterMode.onlyNoise,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.filter_alt,
+                    size: 14,
+                    color: palette.levelColor['W'] ?? Colors.orange,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Only Noise',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.text,
+                            fontWeight:
+                                isOnlyNoise ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          'Inspect filtered system chatter and daemons',
+                          style: TextStyle(fontSize: 10, color: palette.dim),
+                        ),
+                      ],
                     ),
-                    Text(
-                      'Inspect filtered system chatter and daemons',
-                      style: TextStyle(fontSize: 10, color: palette.dim),
+                  ),
+                  if (isOnlyNoise)
+                    Icon(
+                      Icons.check,
+                      size: 14,
+                      color: palette.levelColor['W'] ?? Colors.orange,
                     ),
-                  ],
-                ),
+                ],
               ),
-              if (isOnlyNoise)
-                Icon(
-                  Icons.check,
-                  size: 14,
-                  color: palette.levelColor['W'] ?? Colors.orange,
-                ),
-            ],
-          ),
-        ),
-      ],
+            ),
+          ],
       child: Container(
         height: 32,
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -258,7 +277,9 @@ class TopFilterBar extends StatelessWidget {
             Icon(
               isReduced
                   ? Icons.cleaning_services
-                  : (isOnlyNoise ? Icons.filter_alt : Icons.format_list_bulleted),
+                  : (isOnlyNoise
+                      ? Icons.filter_alt
+                      : Icons.format_list_bulleted),
               size: 13,
               color: activeColor,
             ),
@@ -271,9 +292,10 @@ class TopFilterBar extends StatelessWidget {
                       : (isOnlyNoise ? 'Noise: Only' : 'Noise: All')),
               style: TextStyle(
                 fontSize: 12,
-                fontWeight: (isReduced || isOnlyNoise)
-                    ? FontWeight.w600
-                    : FontWeight.w400,
+                fontWeight:
+                    (isReduced || isOnlyNoise)
+                        ? FontWeight.w600
+                        : FontWeight.w400,
                 color: (isReduced || isOnlyNoise) ? activeColor : palette.text,
               ),
             ),
@@ -405,6 +427,21 @@ class TopFilterBar extends StatelessWidget {
             suffixIcon: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (regexTooSlow) ...[
+                  Tooltip(
+                    message:
+                        'This regex took too long and was stopped. '
+                        'Change the pattern.',
+                    child: Text(
+                      'Pattern too slow',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: palette.levelColor['E'] ?? Colors.red,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 Tooltip(
                   message: 'Toggle Regex (.*)',
                   child: InkWell(

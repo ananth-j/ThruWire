@@ -175,6 +175,32 @@ const kLightPalette = AppPalette(
   },
 );
 
+/// Fits a full `MM-DD HH:MM:SS.mmm` timestamp in the log font.
+const kTimeColumnWidth = 132.0;
+
+/// Slim rounded scrollbar that widens on hover and takes the accent colour
+/// while dragged.
+ScrollbarThemeData _scrollbarTheme(AppPalette palette) {
+  bool active(Set<WidgetState> states) =>
+      states.contains(WidgetState.hovered) ||
+      states.contains(WidgetState.dragged);
+  return ScrollbarThemeData(
+    thickness: WidgetStateProperty.resolveWith((s) => active(s) ? 10 : 6),
+    radius: const Radius.circular(8),
+    thumbColor: WidgetStateProperty.resolveWith((s) {
+      if (s.contains(WidgetState.dragged)) return palette.accent;
+      return palette.dim.withValues(
+        alpha: s.contains(WidgetState.hovered) ? 0.75 : 0.4,
+      );
+    }),
+    crossAxisMargin: 2,
+    mainAxisMargin: 2,
+    // Stays easy to grab when thousands of lines are loaded.
+    minThumbLength: 48,
+    interactive: true,
+  );
+}
+
 ThemeData buildAppTheme(Brightness brightness, AppPalette palette) {
   return ThemeData(
     brightness: brightness,
@@ -183,6 +209,7 @@ ThemeData buildAppTheme(Brightness brightness, AppPalette palette) {
     scaffoldBackgroundColor: palette.bg,
     cardColor: palette.panel,
     dividerColor: palette.border,
+    scrollbarTheme: _scrollbarTheme(palette),
     colorScheme: ColorScheme.fromSeed(
       seedColor: palette.accent,
       brightness: brightness,

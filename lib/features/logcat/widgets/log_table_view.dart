@@ -1,9 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
-import '../../../src/column_config.dart';
-import '../../../src/palette.dart';
-import '../models/log_entry.dart';
+import '../models/column_config.dart';
+import '../../../core/theme/palette.dart';
+import '../../../protocol/models/log_entry.dart';
 import 'column_config_dialog.dart';
 import 'log_row.dart';
 
@@ -67,7 +68,70 @@ class LogTableView extends StatefulWidget {
   State<LogTableView> createState() => _LogTableViewState();
 }
 
+/// Widest the unwrapped table gets; longer messages end in an ellipsis.
+const _maxUnwrappedWidth = 30000.0;
+
 class _LogTableViewState extends State<LogTableView> {
+  final _horizontal = ScrollController();
+
+  /// Horizontal offset of the rows, followed by the column header.
+  final _headerOffset = ValueNotifier<double>(0);
+
+  // Last measured message, so that it is only laid out again when it changes.
+  String? _measuredMessage;
+  double _measuredWidth = 0;
+
+  @override
+  void dispose() {
+    _horizontal.dispose();
+    _headerOffset.dispose();
+    super.dispose();
+  }
+
+  /// Width needed to show the longest message on one line.
+  ///
+  /// Only the message with the most characters is laid out, because measuring
+  /// every row would slow down live logs. The margin covers a shorter message
+  /// with wider glyphs.
+  double _unwrappedWidth(
+    BuildContext context,
+    List<LogEntry> entries, {
+    required bool compact,
+  }) {
+    var longest = '';
+    for (final e in entries) {
+      if (e.msg.length > longest.length) longest = e.msg;
+    }
+    if (longest != _measuredMessage) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: longest,
+          style: DefaultTextStyle.of(context).style.merge(kLogMessageStyle),
+        ),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      _measuredMessage = longest;
+      _measuredWidth = painter.width;
+      painter.dispose();
+    }
+    final columns = widget.columns;
+    final fixed =
+        16.0 + // row padding
+        (columns.showTime ? kTimeColumnWidth + 6 : 0) +
+        (columns.showPidTid ? (compact ? 68 : 82) + 6 : 0) +
+        (columns.showPackage ? (compact ? 88 : 140) + 8 : 0) +
+        (columns.showLevel ? 26 + 8 : 0) +
+        (columns.showTag ? (compact ? 88 : 140) + 8 : 0);
+    return (fixed + _measuredWidth * 1.1 + 24).clamp(0.0, _maxUnwrappedWidth);
+  }
+
+  bool _syncHeader(ScrollMetrics metrics) {
+    if (metrics.axis == Axis.horizontal) _headerOffset.value = metrics.pixels;
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -75,7 +139,7 @@ class _LogTableViewState extends State<LogTableView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 680;
-        final minTableWidth = compact ? 480.0 : 0.0;
+        final minTableWidth = compact ? 520.0 : 0.0;
         final table = Column(
           children: [
             _columnHeader(context, palette, compact: compact),
@@ -157,61 +221,79 @@ class _LogTableViewState extends State<LogTableView> {
       ),
       child: Row(
         children: [
-          if (columns.showTime) ...[
-            SizedBox(
-              width: compact ? 96 : 110,
-              child: Text(
-                'TIME',
-                style: headerStyle.copyWith(color: palette.dim),
-              ),
-            ),
-            const SizedBox(width: 6),
-          ],
-          if (columns.showPidTid) ...[
-            SizedBox(
-              width: compact ? 68 : 82,
-              child: Text(
-                'PID-TID',
-                style: headerStyle.copyWith(color: palette.dim),
-              ),
-            ),
-            const SizedBox(width: 6),
-          ],
-          if (columns.showPackage) ...[
-            SizedBox(
-              width: compact ? 88 : 140,
-              child: Text(
-                'PACKAGE',
-                style: headerStyle.copyWith(color: palette.dim),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          if (columns.showLevel) ...[
-            SizedBox(
-              width: 26,
-              child: Text(
-                'LVL',
-                style: headerStyle.copyWith(color: palette.dim),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          if (columns.showTag) ...[
-            SizedBox(
-              width: compact ? 88 : 140,
-              child: Text(
-                'TAG',
-                style: headerStyle.copyWith(color: palette.dim),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
           Expanded(
-            child: Text(
-              'MESSAGE',
-              overflow: TextOverflow.ellipsis,
-              style: headerStyle.copyWith(color: palette.dim),
+            child: ClipRect(
+              child: ValueListenableBuilder<double>(
+                valueListenable: _headerOffset,
+                builder:
+                    (context, offset, labels) => Transform.translate(
+                      offset: Offset(widget.wrap ? 0 : -offset, 0),
+                      child: labels,
+                    ),
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  maxWidth: double.infinity,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (columns.showTime) ...[
+                        SizedBox(
+                          width: kTimeColumnWidth,
+                          child: Text(
+                            'TIME',
+                            style: headerStyle.copyWith(color: palette.dim),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      if (columns.showPidTid) ...[
+                        SizedBox(
+                          width: compact ? 68 : 82,
+                          child: Text(
+                            'PID-TID',
+                            style: headerStyle.copyWith(color: palette.dim),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      if (columns.showPackage) ...[
+                        SizedBox(
+                          width: compact ? 88 : 140,
+                          child: Text(
+                            'PACKAGE',
+                            style: headerStyle.copyWith(color: palette.dim),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (columns.showLevel) ...[
+                        SizedBox(
+                          width: 26,
+                          child: Text(
+                            'LVL',
+                            style: headerStyle.copyWith(color: palette.dim),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (columns.showTag) ...[
+                        SizedBox(
+                          width: compact ? 88 : 140,
+                          child: Text(
+                            'TAG',
+                            style: headerStyle.copyWith(color: palette.dim),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Text(
+                        'MESSAGE',
+                        style: headerStyle.copyWith(color: palette.dim),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
           // Columns menu button
@@ -323,22 +405,70 @@ class _LogTableViewState extends State<LogTableView> {
     // level) causes it to intercept pointer events for every widget it wraps,
     // which adds measurable overhead on every scroll event.
     // ---------------------------------------------------------------------------
+    final wrap = widget.wrap;
     return SelectionArea(
+      // The vertical scrollbar sits outside the horizontal scroll view so that
+      // it stays at the right edge of the window.
       child: Scrollbar(
         controller: widget.scrollController,
         thumbVisibility: true,
         interactive: true,
-        child: _LogList(
-          entries: entries,
-          scrollController: widget.scrollController,
-          wrap: widget.wrap,
-          compact: compact,
-          columns: widget.columns,
-          appPid: widget.appPid,
-          packageFilter: widget.packageFilter,
-          onCopy: widget.onCopy,
-          onFilterTag: widget.onFilterTag,
-          onFilterPackage: widget.onFilterPackage,
+        notificationPredicate: (n) => n.metrics.axis == Axis.vertical,
+        child: Scrollbar(
+          controller: _horizontal,
+          thumbVisibility: !wrap,
+          interactive: true,
+          notificationPredicate: (n) => n.metrics.axis == Axis.horizontal,
+          child: Padding(
+            // Keeps the last row clear of the horizontal scrollbar.
+            padding: EdgeInsets.only(bottom: wrap ? 0 : 10),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                var width = constraints.maxWidth;
+                if (!wrap) {
+                  final needed = _unwrappedWidth(
+                    context,
+                    entries,
+                    compact: compact,
+                  );
+                  if (needed > width) width = needed;
+                }
+                return NotificationListener<ScrollMetricsNotification>(
+                  onNotification: (n) => _syncHeader(n.metrics),
+                  child: NotificationListener<ScrollUpdateNotification>(
+                    onNotification: (n) => _syncHeader(n.metrics),
+                    child: SingleChildScrollView(
+                      controller: _horizontal,
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: width,
+                        height: constraints.maxHeight,
+                        // Without this, desktop adds a second vertical bar at
+                        // the far end of the wide list.
+                        child: ScrollConfiguration(
+                          behavior: ScrollConfiguration.of(
+                            context,
+                          ).copyWith(scrollbars: false),
+                          child: _LogList(
+                            entries: entries,
+                            scrollController: widget.scrollController,
+                            wrap: wrap,
+                            compact: compact,
+                            columns: widget.columns,
+                            appPid: widget.appPid,
+                            packageFilter: widget.packageFilter,
+                            onCopy: widget.onCopy,
+                            onFilterTag: widget.onFilterTag,
+                            onFilterPackage: widget.onFilterPackage,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ),
       ),
     );
@@ -376,31 +506,48 @@ class _LogList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Widget itemBuilder(BuildContext context, int i) {
+      final e = entries[i];
+      return LogRow(
+        key: ValueKey(e.seq),
+        entry: e,
+        columns: columns,
+        wrap: wrap,
+        compact: compact,
+        appPid: appPid,
+        packageFilter: packageFilter,
+        onCopy: onCopy,
+        onFilterTag: onFilterTag,
+        onFilterPackage: onFilterPackage,
+      );
+    }
+
+    if (wrap) {
+      // Wrapped rows vary in height. A plain ListView lays out every row
+      // between the old and new offsets on a long jump, freezing the UI once
+      // thousands of lines pile up. SuperListView estimates off-screen heights
+      // and only lays out rows near the viewport.
+      return SuperListView.builder(
+        controller: scrollController,
+        addAutomaticKeepAlives: false,
+        addSemanticIndexes: false,
+        padding: EdgeInsets.zero,
+        itemCount: entries.length,
+        itemBuilder: itemBuilder,
+      );
+    }
+
     return ListView.builder(
       controller: scrollController,
       // Fixed row height lets Flutter skip layout entirely for off-screen
       // items. Must stay in sync with LogcatController._rowExtent.
-      itemExtent: wrap ? null : 23.0,
+      itemExtent: 23.0,
       addAutomaticKeepAlives: false,
       addRepaintBoundaries: true, // Flutter adds RepaintBoundary per item
       addSemanticIndexes: false,
       padding: EdgeInsets.zero,
       itemCount: entries.length,
-      itemBuilder: (context, i) {
-        final e = entries[i];
-        return LogRow(
-          key: ValueKey(e.seq),
-          entry: e,
-          columns: columns,
-          wrap: wrap,
-          compact: compact,
-          appPid: appPid,
-          packageFilter: packageFilter,
-          onCopy: onCopy,
-          onFilterTag: onFilterTag,
-          onFilterPackage: onFilterPackage,
-        );
-      },
+      itemBuilder: itemBuilder,
     );
   }
 }

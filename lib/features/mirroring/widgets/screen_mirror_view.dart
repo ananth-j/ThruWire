@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 import '../mirror_controller.dart';
 import '../services/native_mirror_session.dart';
 import '../services/scrcpy_protocol.dart';

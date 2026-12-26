@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../src/column_config.dart';
-import '../../../src/palette.dart';
-import '../models/log_entry.dart';
+import '../models/column_config.dart';
+import '../../../core/theme/palette.dart';
+import '../../../protocol/models/log_entry.dart';
 
 /// Base monospace style shared by every log cell.
 const _monoStyle = TextStyle(
@@ -11,6 +11,12 @@ const _monoStyle = TextStyle(
   fontSize: 11.5,
   height: 1.25,
 );
+
+/// Font size of the message cell.
+const _messageFontSize = 12.5;
+
+/// Metrics of the message cell, used to size the unwrapped table.
+final kLogMessageStyle = _monoStyle.copyWith(fontSize: _messageFontSize);
 
 // ---------------------------------------------------------------------------
 // Per-palette style cache
@@ -54,7 +60,7 @@ class _LogRowStyles {
               (level == 'E' || level == 'F' || level == 'W')
                   ? color
                   : palette.text,
-          fontSize: 12.5,
+          fontSize: _messageFontSize,
         ),
         badgeBg: color.withValues(alpha: 0.15),
         badgeBorder: color.withValues(alpha: 0.3),
@@ -120,7 +126,6 @@ class LogRow extends StatelessWidget {
   final int? appPid;
   final String? packageFilter;
   final bool compact;
-
 
   // ---------------------------------------------------------------------------
   // Context menu
@@ -238,7 +243,6 @@ class LogRow extends StatelessWidget {
     final styles = _stylesFor(palette);
     final ls = styles.levelStyles(entry.level);
 
-
     final appPkg =
         entry.pkg ??
         (appPid != null && entry.pid == appPid
@@ -259,90 +263,90 @@ class LogRow extends StatelessWidget {
             onFilterPackage: onFilterPackage,
           ),
       child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.7),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Time
-                if (columns.showTime) ...[
-                  SizedBox(
-                    width: compact ? 96 : 110,
-                    child: Text(
-                      entry.time,
-                      style: styles.dimStyle85,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                // PID-TID
-                if (columns.showPidTid) ...[
-                  SizedBox(
-                    width: compact ? 68 : 82,
-                    child: Text(
-                      '${entry.pid}-${entry.tid}',
-                      style: styles.dimStyle70,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                // App Package Name
-                if (columns.showPackage) ...[
-                  SizedBox(
-                    width: compact ? 88 : 140,
-                    child: Text(
-                      appPkg,
-                      style: styles.dimStyle85,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                // Level Badge
-                if (columns.showLevel) ...[
-                  Container(
-                    width: 26,
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(vertical: 0.5),
-                    decoration: BoxDecoration(
-                      // Pre-computed colors — no withValues() call here.
-                      color: ls.badgeBg,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: ls.badgeBorder, width: 0.5),
-                    ),
-                    child: Text(entry.level, style: ls.badgeStyle),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                // Tag
-                if (columns.showTag) ...[
-                  SizedBox(
-                    width: compact ? 88 : 140,
-                    child: Text(
-                      entry.tag,
-                      style: ls.tagStyle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                // Message
-                Expanded(
-                  child: Text(
-                    entry.msg,
-                    style: ls.msgStyle,
-                    softWrap: wrap,
-                    maxLines: wrap ? null : 1,
-                    overflow: wrap ? null : TextOverflow.ellipsis,
-                  ),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.7),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Time
+            if (columns.showTime) ...[
+              SizedBox(
+                width: kTimeColumnWidth,
+                child: Text(
+                  entry.time,
+                  style: styles.dimStyle85,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ],
+              ),
+              const SizedBox(width: 6),
+            ],
+            // PID-TID
+            if (columns.showPidTid) ...[
+              SizedBox(
+                width: compact ? 68 : 82,
+                child: Text(
+                  '${entry.pid}-${entry.tid}',
+                  style: styles.dimStyle70,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            // App Package Name
+            if (columns.showPackage) ...[
+              SizedBox(
+                width: compact ? 88 : 140,
+                child: Text(
+                  appPkg,
+                  style: styles.dimStyle85,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            // Level Badge
+            if (columns.showLevel) ...[
+              Container(
+                width: 26,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(vertical: 0.5),
+                decoration: BoxDecoration(
+                  // Pre-computed colors — no withValues() call here.
+                  color: ls.badgeBg,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: ls.badgeBorder, width: 0.5),
+                ),
+                child: Text(entry.level, style: ls.badgeStyle),
+              ),
+              const SizedBox(width: 8),
+            ],
+            // Tag
+            if (columns.showTag) ...[
+              SizedBox(
+                width: compact ? 88 : 140,
+                child: Text(
+                  entry.tag,
+                  style: ls.tagStyle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            // Message
+            Expanded(
+              child: Text(
+                entry.msg,
+                style: ls.msgStyle,
+                softWrap: wrap,
+                maxLines: wrap ? null : 1,
+                overflow: wrap ? null : TextOverflow.ellipsis,
+              ),
             ),
+          ],
+        ),
       ),
     );
   }

@@ -2,8 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
-import '../../devices/models/device_info.dart';
+import '../../../core/theme/palette.dart';
+import '../../../protocol/models/device_info.dart';
 import '../capture_service.dart';
 import '../mirror_controller.dart';
 import 'screen_mirror_view.dart';

@@ -1,10 +1,10 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 import '../../devices/device_controller.dart';
-import '../../devices/models/device_info.dart';
-import '../logcat_controller.dart' show LogSplitAxis;
+import '../../../protocol/models/device_info.dart';
+import '../log_tab_layout.dart';
 import '../models/log_tab_state.dart';
 
 /// Android Studio Logcat-style horizontal tab bar supporting draggable tab
@@ -151,9 +151,11 @@ class LogTabBar extends StatelessWidget {
                 if (i == tabs.length) {
                   return DragTarget<String>(
                     onWillAcceptWithDetails:
-                        (details) => onReorderTab != null && details.data.isNotEmpty,
+                        (details) =>
+                            onReorderTab != null && details.data.isNotEmpty,
                     onAcceptWithDetails:
-                        (details) => onReorderTab?.call(details.data, tabs.length),
+                        (details) =>
+                            onReorderTab?.call(details.data, tabs.length),
                     builder: (context, candidateData, _) {
                       final isOver = candidateData.isNotEmpty;
                       return Row(
@@ -218,7 +220,8 @@ class LogTabBar extends StatelessWidget {
                   onCloseToRight: () => onCloseTabsToRight(tab.id),
                   onSplitRight:
                       onSplitWithTab != null
-                          ? () => onSplitWithTab!(tab.id, LogSplitAxis.horizontal)
+                          ? () =>
+                              onSplitWithTab!(tab.id, LogSplitAxis.horizontal)
                           : null,
                   onSplitDown:
                       onSplitWithTab != null

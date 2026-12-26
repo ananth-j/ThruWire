@@ -1,7 +1,16 @@
+import 'dart:async';
+import 'dart:io' show HttpException;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../src/palette.dart';
+import '../../../bridge/bridge_connection.dart';
+import '../../../core/theme/palette.dart';
+import '../../../core/utils/open_url.dart';
+import '../../../protocol/messages.dart';
+import '../../../protocol/models/adb_status.dart';
+import '../../devices/adb_setup_service.dart';
+import '../../devices/widgets/setup_panels.dart';
 import '../../mirroring/capture_service.dart';
 import '../../mirroring/mirror_controller.dart';
 import '../../mirroring/widgets/multi_screen_grid.dart';
@@ -20,10 +29,14 @@ class LogcatPage extends StatefulWidget {
     super.key,
     required this.themeChoice,
     required this.onThemeChoice,
+    this.connection,
   });
 
   final AppThemeChoice themeChoice;
   final ValueChanged<AppThemeChoice> onThemeChoice;
+
+  /// Bridge to use instead of the app's own; closed with this page.
+  final BridgeConnection? connection;
 
   @override
   State<LogcatPage> createState() => _LogcatPageState();
@@ -33,14 +46,23 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
   late final LogcatController _controller;
   late final CaptureService _captureService;
   late final MirrorController _mirrorController;
+  late final StreamSubscription<BridgeMessage> _bridgeMessages;
+  final AdbSetupService _adbSetup = AdbSetupService();
   double _mirrorWidth = 340.0;
+
+  /// A lost recording cannot be repeated, so give people time to read it.
+  static const Duration _lossNoticeDuration = Duration(seconds: 8);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _controller = LogcatController()..init();
     _captureService = CaptureService();
+    final connection = widget.connection ?? BridgeConnection();
+    _bridgeMessages = connection.messages.listen((message) {
+      if (message is StatusMessage) _onStatusMessage(message);
+    });
+    _controller = LogcatController(connection: connection)..init();
     _mirrorController = MirrorController();
   }
 
@@ -58,13 +80,18 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_bridgeMessages.cancel());
     _mirrorController.dispose();
     _captureService.dispose();
     _controller.dispose();
     super.dispose();
   }
 
-  void _notify(String message, {bool isError = false}) {
+  void _notify(
+    String message, {
+    bool isError = false,
+    Duration duration = const Duration(seconds: 2),
+  }) {
     if (!mounted) return;
     final palette = context.palette;
     final sm = ScaffoldMessenger.maybeOf(context);
@@ -80,7 +107,7 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
           ),
         ),
         backgroundColor: isError ? const Color(0xFFC5333D) : palette.panel,
-        duration: const Duration(seconds: 2),
+        duration: duration,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(6),
@@ -131,36 +158,94 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
     }
   }
 
+  /// How a device is called in messages and tooltips.
+  String _deviceName(String serial) {
+    for (final d in _controller.devices) {
+      if (d.serial == serial) return d.label;
+    }
+    return serial;
+  }
+
+  static String _reason(Object error) =>
+      error is HttpException ? error.message : '$error';
+
+  void _onStatusMessage(StatusMessage message) {
+    final recordings = message.recordings;
+    if (recordings == null) return; // this bridge does not report them
+
+    final (:finished, :lost) = _captureService.syncRecordings(recordings);
+    if (lost.isNotEmpty) {
+      final connected = {
+        for (final d in message.devices)
+          if (d.authorized) d.serial,
+      };
+      _notify(
+        [
+          for (final serial in lost)
+            connected.contains(serial)
+                ? 'The recording on ${_deviceName(serial)} ended before it '
+                    'could be saved.'
+                : '${_deviceName(serial)} was disconnected while recording. '
+                    'The video was lost.',
+        ].join('\n'),
+        isError: true,
+        duration: _lossNoticeDuration,
+      );
+    }
+    for (final serial in finished) {
+      _stopAndSaveRecording(
+        serial,
+        'Recording on ${_deviceName(serial)} ended. Saving it...',
+      );
+    }
+  }
+
+  Future<void> _stopAndSaveRecording(String serial, String notice) async {
+    final name = _deviceName(serial);
+    _notify(notice);
+    try {
+      final bytes = await _captureService.stopRecording(serial: serial);
+      if (bytes == null) throw const HttpException('no video was returned');
+      final path = await _captureService.saveRecording(bytes, serial: serial);
+      _notify('Screen recording saved: $path');
+    } catch (e) {
+      _notify(
+        'Could not save the recording on $name: ${_reason(e)}',
+        isError: true,
+        duration: _lossNoticeDuration,
+      );
+    }
+  }
+
   Future<void> _handleToggleRecord() async {
     final serial = _controller.activeDevice;
-    if (_captureService.isRecording.value) {
-      _notify('Finalizing MP4 recording (sending SIGINT on device)...');
-      try {
-        final bytes = await _captureService.stopRecording(serial: serial);
-        if (bytes != null) {
-          final path = await _captureService.saveRecording(
-            bytes,
-            serial: serial,
+    if (serial == null) {
+      _notify('Connect a device to record its screen', isError: true);
+      return;
+    }
+    final name = _deviceName(serial);
+
+    switch (_captureService.recordingOf(serial).phase) {
+      case RecordingPhase.starting:
+      case RecordingPhase.saving:
+        return; // the button shows that it is busy
+
+      case RecordingPhase.recording:
+        await _stopAndSaveRecording(serial, 'Saving the recording on $name...');
+
+      case RecordingPhase.idle:
+        try {
+          if (await _captureService.startRecording(serial: serial)) {
+            _notify('● Recording $name');
+          } else {
+            _notify('Could not start recording $name', isError: true);
+          }
+        } catch (e) {
+          _notify(
+            'Could not start recording $name: ${_reason(e)}',
+            isError: true,
           );
-          _notify('Screen recording saved: $path');
-        } else {
-          _notify('Failed to finalize or pull recording', isError: true);
         }
-      } catch (e) {
-        _notify('Stop recording failed: $e', isError: true);
-      }
-    } else {
-      _notify('Starting screen recording on device...');
-      try {
-        final started = await _captureService.startRecording(serial: serial);
-        if (started) {
-          _notify('● Recording in progress (hardware-encoded)');
-        } else {
-          _notify('Failed to start recording on device', isError: true);
-        }
-      } catch (e) {
-        _notify('Start recording failed: $e', isError: true);
-      }
     }
   }
 
@@ -259,6 +344,9 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
                       child: ListenableBuilder(
                         listenable: _controller,
                         builder: (context, _) {
+                          final setup = _buildSetupPanel();
+                          if (setup != null) return setup;
+
                           if (_controller.viewMode == DeviceViewMode.grid) {
                             return MultiScreenGrid(
                               devices: _controller.devices,
@@ -311,7 +399,8 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
                                   );
                                 });
                               },
-                              onReset: () => setState(() => _mirrorWidth = 340.0),
+                              onReset:
+                                  () => setState(() => _mirrorWidth = 340.0),
                             ),
                             SizedBox(
                               width: _mirrorWidth,
@@ -328,12 +417,13 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
                     // Global Device Actions Rail (Screenshot, Record, Mirror, Theme)
                     ListenableBuilder(
                       listenable: Listenable.merge([
-                        _captureService.isRecording,
-                        _captureService.recordingDuration,
+                        _controller, // for the selected device
+                        _captureService.recordings,
                         _captureService.isTakingScreenshot,
                         _mirrorController.isOpen,
                       ]),
                       builder: (context, _) {
+                        final serial = _controller.activeDevice;
                         return GlobalDeviceRail(
                           themeChoice: widget.themeChoice,
                           onScreenshot: _handleScreenshot,
@@ -344,9 +434,14 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
                               ),
                           onThemeChoice: widget.onThemeChoice,
                           isMirrorOpen: _mirrorController.isOpen.value,
-                          isRecording: _captureService.isRecording.value,
-                          recordingDuration:
-                              _captureService.recordingDuration.value,
+                          recording: _captureService.recordingOf(serial),
+                          deviceName:
+                              serial == null ? null : _deviceName(serial),
+                          alsoRecording: [
+                            for (final other
+                                in _captureService.recordings.value.keys)
+                              if (other != serial) _deviceName(other),
+                          ],
                           isTakingScreenshot:
                               _captureService.isTakingScreenshot.value,
                         );
@@ -392,6 +487,40 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _handleInstallAdb() async {
+    if (!await _adbSetup.install()) {
+      _notify('Could not reach the ThruWire bridge. Try again.', isError: true);
+    }
+  }
+
+  Future<void> _handleOpenTerms() async {
+    if (!await openInBrowser(kAndroidSdkTermsUrl)) {
+      _notify('Could not open the browser. Copy the link instead.');
+    }
+  }
+
+  /// What to show instead of the log while no phone can be reached for a
+  /// reason the user can fix; null when there is nothing to set up.
+  Widget? _buildSetupPanel() {
+    final adb = _controller.adbStatus;
+    if (adb != null && adb.state != AdbState.ready) {
+      return AdbSetupPanel(
+        status: adb,
+        onInstall: _handleInstallAdb,
+        onOpenTerms: _handleOpenTerms,
+      );
+    }
+    if (_controller.needsUsbPermission) {
+      return UsbPermissionPanel(
+        onCopy: (command) {
+          Clipboard.setData(ClipboardData(text: command));
+          _notify('Command copied');
+        },
+      );
+    }
+    return null;
+  }
+
   Widget _buildLogViewport(AppPalette palette) {
     if (!_controller.isSplit) {
       return LogTabPane(
@@ -414,7 +543,10 @@ class _LogcatPageState extends State<LogcatPage> with WidgetsBindingObserver {
       builder: (context, constraints) {
         final totalExtent =
             isHorizontal ? constraints.maxWidth : constraints.maxHeight;
-        final available = (totalExtent - dividerExtent).clamp(1.0, double.infinity);
+        final available = (totalExtent - dividerExtent).clamp(
+          1.0,
+          double.infinity,
+        );
 
         final firstPane = LogTabPane(
           key: const ValueKey('pane_0'),
@@ -548,7 +680,9 @@ class _ResizableDividerState extends State<_ResizableDivider> {
               height: isHorizontal ? 28 : 2,
               decoration: BoxDecoration(
                 color:
-                    active ? palette.accent : palette.dim.withValues(alpha: 0.5),
+                    active
+                        ? palette.accent
+                        : palette.dim.withValues(alpha: 0.5),
                 borderRadius: BorderRadius.circular(1),
               ),
             ),
@@ -611,7 +745,11 @@ class _SplitDropAreaState extends State<_SplitDropArea> {
             setState(() => _zone = null);
             switch (zone) {
               case _DropZone.right:
-                widget.onDropSplit(details.data, LogSplitAxis.horizontal, false);
+                widget.onDropSplit(
+                  details.data,
+                  LogSplitAxis.horizontal,
+                  false,
+                );
               case _DropZone.left:
                 widget.onDropSplit(details.data, LogSplitAxis.horizontal, true);
               case _DropZone.bottom:

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 import '../logcat_controller.dart';
-import '../models/log_entry.dart';
+import '../../../protocol/models/log_entry.dart';
 import 'column_config_dialog.dart';
 import 'log_tab_toolbar.dart';
 import 'log_table_view.dart';
@@ -64,9 +64,11 @@ class LogTabPane extends StatelessWidget {
           pkgCtrl: tab.pkgController,
           minLevel: tab.minLevel,
           useRegex: tab.useRegex,
+          regexTooSlow: tab.regexTooSlow,
           appPid: tabAppPid,
           devices: controller.devices,
-          pickedDevice: tab.deviceSerial ?? controller.deviceController.pickedDevice,
+          pickedDevice:
+              tab.deviceSerial ?? controller.deviceController.pickedDevice,
           noiseMode: tab.noiseMode,
           onSearch:
               (v) => controller.setSearchForTab(tab.id, v, immediate: false),

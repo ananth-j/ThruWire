@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 
 /// Modal dialog providing preview, disk export, and copy operations for captured screenshots.
 class ScreenshotDialog extends StatefulWidget {

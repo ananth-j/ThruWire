@@ -11,6 +11,9 @@ dependencies:
     sdk: flutter
   web_socket_channel: ^3.0.3
   shared_preferences: ^2.5.3
+  super_sliver_list: ^0.4.1
+  archive: ^4.0.7
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:

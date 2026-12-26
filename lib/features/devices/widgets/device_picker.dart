@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
-import '../models/device_info.dart';
+import '../../../core/theme/palette.dart';
+import '../../../protocol/models/device_info.dart';
 
 /// Dropdown selector for picking from available Android devices or auto-selecting.
 class DevicePicker extends StatelessWidget {

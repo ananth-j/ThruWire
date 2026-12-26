@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 import '../mirror_controller.dart';
 
 /// Modal dialog that explains scrcpy benefits and offers a one-click automated

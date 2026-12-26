@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/utils/ring_buffer_list.dart';
-import 'log_entry.dart';
+import '../../../protocol/models/log_entry.dart';
 import 'log_query.dart';
 import 'noise_filter.dart';
 
@@ -37,6 +37,7 @@ class LogTabState {
        _packageFilter = packageFilter,
        searchController = TextEditingController(text: search),
        pkgController = TextEditingController(text: packageFilter),
+       cachedSearch = search,
        cachedQuery = LogQuery(search, useRegex: useRegex);
 
   final String id;
@@ -100,6 +101,12 @@ class LogTabState {
   int hiddenNoiseCount = 0;
   int cachedMinRank = 0;
   LogQuery cachedQuery;
+
+  /// The text [cachedQuery] was built from.
+  String cachedSearch;
+
+  /// The regex search was stopped for taking too long.
+  bool regexTooSlow = false;
   bool needsRecompute = false;
 
   bool _isDisposed = false;

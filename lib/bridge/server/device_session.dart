@@ -4,10 +4,17 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../core/utils/ring_buffer_list.dart';
+import '../../protocol/commands.dart';
+import '../../protocol/models/log_entry.dart';
+import '../../protocol/models/recording_info.dart';
 import 'runners/process_runner.dart';
 import 'runners/scrcpy_resolver.dart';
 
 const int kHistorySize = 3000;
+
+/// Android's `screenrecord` ends by itself after this long. Recordings made
+/// with scrcpy have no such limit.
+const Duration kScreenrecordLimit = Duration(minutes: 3);
 
 /// How long an input command may take before it is reported as failed.
 const Duration kInputAckTimeout = Duration(seconds: 5);
@@ -29,6 +36,7 @@ class DeviceSession {
     this.onStatusChange,
     this.onSystemMessage,
     this.onNewEntry,
+    this.onRecordingStateChange,
     bool? isWindows,
   }) : _isWindows = isWindows ?? Platform.isWindows {
     if (!isValidSerial(serial)) {
@@ -61,7 +69,11 @@ class DeviceSession {
 
   final void Function(String status)? onStatusChange;
   final void Function(String text)? onSystemMessage;
-  final void Function(Map<String, dynamic> entry)? onNewEntry;
+  final void Function(LogEntry entry)? onNewEntry;
+
+  /// Called whenever [recordingState] changes, including when the device ends
+  /// a recording by itself.
+  final void Function()? onRecordingStateChange;
 
   Process? _logcatProcess;
   StreamSubscription<String>? _logcatStdoutSub;
@@ -79,15 +91,20 @@ class DeviceSession {
   final Map<int, Completer<bool>> _pendingInputAcks = {};
 
   String? _packageFilter;
-  int? _appPid;
+
+  /// Packages whose PIDs are tracked, by the client that asked for them.
+  /// Several clients, and several tabs in one client, can each follow their
+  /// own package on the same device.
+  final Map<Object, Set<String>> _watchedBy = {};
+
+  /// Last known PID of every watched package; null while it is not running.
+  final Map<String, int?> _packagePids = {};
   int _seq = 0;
   String _statusText = 'starting';
   bool _isDisposed = false;
 
-  final List<Map<String, dynamic>> _history = RingBufferList<Map<String, dynamic>>(
-    kHistorySize,
-  );
-  List<Map<String, dynamic>> _pending = [];
+  final List<LogEntry> _history = RingBufferList<LogEntry>(kHistorySize);
+  List<LogEntry> _pending = [];
   final Map<int, String> _pidToProcess = {};
   int _psTicks = 0;
   bool _resolvingPid = false;
@@ -99,18 +116,75 @@ class DeviceSession {
   // Getters
   String get status => _statusText;
   String? get packageFilter => _packageFilter;
-  int? get appPid => _appPid;
-  List<Map<String, dynamic>> get history => List.unmodifiable(_history);
+  int? get appPid => _packagePids[_packageFilter];
+
+  /// PIDs of all watched packages; null for one that is not running.
+  Map<String, int?> get packagePids => Map.unmodifiable(_packagePids);
+  List<LogEntry> get history => List.unmodifiable(_history);
   bool get isRecording => _recordProcess != null;
+
+  /// True whenever [startRecording] would be refused.
+  bool get isRecordingBusy => recordingState != RecordingState.idle;
+
+  /// Where the current recording stands.
+  ///
+  /// The recorder can stop without being asked (Android ends `screenrecord`
+  /// after 3 minutes). The video then still exists and is
+  /// [RecordingState.finished] until [stopRecording] collects it.
+  RecordingState get recordingState {
+    if (_recordStopping != null) return RecordingState.stopping;
+    if (_recordStarting != null) return RecordingState.starting;
+    if (_recordProcess != null) return RecordingState.recording;
+    final hasFile =
+        _currentRecordingDevicePath != null || _scrcpyLocalRecordPath != null;
+    return hasFile ? RecordingState.finished : RecordingState.idle;
+  }
+
+  /// [recordingState] with what clients need to display it.
+  RecordingInfo get recordingInfo {
+    final state = recordingState;
+    return RecordingInfo(
+      serial: serial,
+      state: state,
+      startedAt: _recordingStartedAt,
+      limit:
+          state == RecordingState.recording && !_usingScrcpyRecord
+              ? kScreenrecordLimit
+              : null,
+    );
+  }
+
   bool get isDisposed => _isDisposed;
 
-  void setPackageFilter(String? pkg) {
+  /// Follows a single package on behalf of [owner], or none if [pkg] is null.
+  /// It is also what [packageFilter] and [appPid] report.
+  void setPackageFilter(String? pkg, {Object owner = 'default'}) {
     _packageFilter = (pkg == null || pkg.trim().isEmpty) ? null : pkg.trim();
-    _appPid = null;
+    watchPackages(owner, [if (_packageFilter != null) _packageFilter!]);
+  }
+
+  /// Replaces the set of packages [owner] is following on this device.
+  void watchPackages(Object owner, Iterable<String> packages) {
+    final wanted = {
+      for (final p in packages)
+        if (p.trim().isNotEmpty) p.trim(),
+    };
+    if (wanted.isEmpty) {
+      _watchedBy.remove(owner);
+    } else {
+      _watchedBy[owner] = wanted;
+    }
+
+    final all = _watchedBy.values.expand((p) => p).toSet();
+    _packagePids.removeWhere((p, _) => !all.contains(p));
+    for (final p in all) {
+      _packagePids.putIfAbsent(p, () => null);
+    }
+    if (!all.contains(_packageFilter)) _packageFilter = null;
   }
 
   /// Flushes pending log entries, appending to history and returning the batch.
-  List<Map<String, dynamic>> flushPending() {
+  List<LogEntry> flushPending() {
     if (_pending.isEmpty) return const [];
     final batch = _pending;
     _pending = [];
@@ -228,78 +302,87 @@ class DeviceSession {
     }
   }
 
-  /// Resolves the PID for the active package filter using `ps -A` and `pidof`.
-  Future<void> resolvePid() async {
-    if (_isDisposed || _resolvingPid) return;
+  /// Resolves the PID of every watched package using `ps -A` and `pidof`.
+  ///
+  /// Returns whether any of them changed.
+  Future<bool> resolvePid() async {
+    if (_isDisposed || _resolvingPid) return false;
     _resolvingPid = true;
+    var changed = false;
     try {
       _psTicks++;
       if (_pidToProcess.isEmpty ||
           _psTicks % 3 == 0 ||
-          (_packageFilter != null && _appPid == null)) {
-        try {
-          final r = await processRunner.run(adbPath, [
-            '-s',
-            serial,
-            'shell',
-            'ps',
-            '-A',
-          ]);
-          if (r.exitCode == 0) {
-            final freshPids = <int, String>{};
-            for (final l in (r.stdout as String).split('\n')) {
-              final cols = l.trim().split(_wsRe);
-              if (cols.length >= 9) {
-                final p = int.tryParse(cols[1]);
-                final name = cols.last;
-                if (p != null && name.isNotEmpty) {
-                  freshPids[p] = name;
-                }
-              }
-            }
-            _pidToProcess
-              ..clear()
-              ..addAll(freshPids);
-          }
-        } catch (_) {}
+          _packagePids.containsValue(null)) {
+        await _refreshProcessList();
       }
 
-      final pkg = _packageFilter;
-      if (pkg == null) {
-        _appPid = null;
-        return;
-      }
+      for (final pkg in _packagePids.keys.toList()) {
+        final pid = _findPidInProcessList(pkg) ?? await _pidof(pkg);
+        // Unwatched while pidof was running.
+        if (!_packagePids.containsKey(pkg)) continue;
+        if (pid == _packagePids[pkg]) continue;
 
-      int? pid;
-      for (final entry in _pidToProcess.entries) {
-        if (entry.value == pkg || entry.value.endsWith(pkg)) {
-          pid = entry.key;
-          break;
-        }
-      }
-
-      if (pid == null) {
-        try {
-          final r = await processRunner.run(adbPath, [
-            '-s',
-            serial,
-            'shell',
-            'pidof',
-            '-s',
-            pkg,
-          ]);
-          pid = int.tryParse(
-            (r.stdout as String).trim().split(_wsRe).first,
-          );
-        } catch (_) {}
-      }
-
-      if (pid != _appPid) {
-        _appPid = pid;
+        _packagePids[pkg] = pid;
+        changed = true;
         _system(pid == null ? '$pkg is not running' : '$pkg → pid $pid');
       }
     } finally {
       _resolvingPid = false;
+    }
+    return changed;
+  }
+
+  Future<void> _refreshProcessList() async {
+    try {
+      final r = await processRunner.run(adbPath, [
+        '-s',
+        serial,
+        'shell',
+        'ps',
+        '-A',
+      ]);
+      if (r.exitCode != 0) return;
+      final freshPids = <int, String>{};
+      for (final l in (r.stdout as String).split('\n')) {
+        final cols = l.trim().split(_wsRe);
+        if (cols.length >= 9) {
+          final p = int.tryParse(cols[1]);
+          final name = cols.last;
+          if (p != null && name.isNotEmpty) {
+            freshPids[p] = name;
+          }
+        }
+      }
+      _pidToProcess
+        ..clear()
+        ..addAll(freshPids);
+    } catch (_) {}
+  }
+
+  /// PID of [pkg], preferring an exact name over one that only ends with it.
+  int? _findPidInProcessList(String pkg) {
+    int? suffixMatch;
+    for (final entry in _pidToProcess.entries) {
+      if (entry.value == pkg) return entry.key;
+      if (entry.value.endsWith(pkg)) suffixMatch ??= entry.key;
+    }
+    return suffixMatch;
+  }
+
+  Future<int?> _pidof(String pkg) async {
+    try {
+      final r = await processRunner.run(adbPath, [
+        '-s',
+        serial,
+        'shell',
+        'pidof',
+        '-s',
+        pkg,
+      ]);
+      return int.tryParse((r.stdout as String).trim().split(_wsRe).first);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -342,7 +425,11 @@ class DeviceSession {
     }
 
     final pid = int.parse(m.group(2)!);
-    if (filterOnBridge && _packageFilter != null && pid != _appPid) return;
+    if (filterOnBridge &&
+        _packagePids.isNotEmpty &&
+        !_packagePids.containsValue(pid)) {
+      return;
+    }
 
     final entry = _createEntry(
       m.group(1)!,
@@ -356,7 +443,7 @@ class DeviceSession {
     onNewEntry?.call(entry);
   }
 
-  Map<String, dynamic> _createEntry(
+  LogEntry _createEntry(
     String time,
     int pid,
     int tid,
@@ -364,20 +451,23 @@ class DeviceSession {
     String tag,
     String msg,
   ) {
-    final pkg =
-        _pidToProcess[pid] ??
-        (_packageFilter != null && pid == _appPid ? _packageFilter : null);
-    return {
-      'seq': _seq++,
-      'time': time,
-      'pid': pid,
-      'tid': tid,
-      'level': level,
-      'tag': tag,
-      'msg': msg,
-      'serial': serial,
-      if (pkg != null) 'pkg': pkg,
-    };
+    return LogEntry(
+      seq: _seq++,
+      time: time,
+      pid: pid,
+      tid: tid,
+      level: level,
+      tag: tag,
+      msg: msg,
+      pkg: _pidToProcess[pid] ?? _watchedPackageOf(pid),
+    );
+  }
+
+  String? _watchedPackageOf(int pid) {
+    for (final entry in _packagePids.entries) {
+      if (entry.value == pid) return entry.key;
+    }
+    return null;
   }
 
   void _system(String text) {
@@ -407,6 +497,38 @@ class DeviceSession {
   Set<String> _scrcpyRecordServerPids = {};
   String? _recordingStartError;
 
+  // Requests are handled concurrently, so overlapping calls are possible.
+  Future<bool>? _recordStarting;
+  Future<List<int>?>? _recordStopping;
+  Future<Map<String, dynamic>>? _scrcpyLaunching;
+  int _tempFileSeq = 0;
+  RecordingState _reportedRecordingState = RecordingState.idle;
+
+  void _reportRecordingState() {
+    final state = recordingState;
+    if (state == _reportedRecordingState) return;
+    _reportedRecordingState = state;
+    onRecordingStateChange?.call();
+  }
+
+  void _onRecordProcessExit(Process p) {
+    if (_recordProcess != p) return;
+    _recordProcess = null;
+    _recordLimitTimer?.cancel();
+    if (_recordStopping == null && !_isDisposed) {
+      _system('Recording ended on the device; stop recording to collect it');
+    }
+    _reportRecordingState();
+  }
+
+  String get _sanitizedSerial =>
+      serial.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+
+  /// Name for a temporary file that no other session or concurrent call uses.
+  String _tempFileName(String prefix, String extension) =>
+      '${prefix}_${_sanitizedSerial}_'
+      '${DateTime.now().millisecondsSinceEpoch}_${_tempFileSeq++}.$extension';
+
   DateTime? get recordingStartedAt => _recordingStartedAt;
   String? get recordingStartError => _recordingStartError;
 
@@ -414,15 +536,26 @@ class DeviceSession {
   /// If the process crashes within 2 seconds (common on Realme/OPPO Android 14 devices
   /// where the screenrecord binary segfaults), automatically retries using
   /// [scrcpy -N --record], which uses a different capture path.
-  Future<bool> startRecording({int bitRate = 6000000}) async {
-    if (_isDisposed || _recordProcess != null) return false;
+  ///
+  /// Returns false without doing anything while [isRecordingBusy].
+  Future<bool> startRecording({int bitRate = 6000000}) {
+    if (_isDisposed || isRecordingBusy) return Future.value(false);
+    final starting =
+        _recordStarting = _startRecording(bitRate).whenComplete(() {
+          _recordStarting = null;
+          _reportRecordingState();
+        });
+    _reportRecordingState();
+    return starting;
+  }
 
+  Future<bool> _startRecording(int bitRate) async {
     _recordingStartError = null;
 
     await killOrphans();
 
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final sanitizedSerial = serial.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final sanitizedSerial = _sanitizedSerial;
 
     // --- Attempt 1: native screenrecord on device ---
     final remotePath = '/sdcard/thruwire_${sanitizedSerial}_$timestamp.mp4';
@@ -447,6 +580,11 @@ class DeviceSession {
         const Duration(milliseconds: 1500),
       );
 
+      if (_isDisposed) {
+        p.kill();
+        return false;
+      }
+
       if (exitCode == null) {
         _recordProcess = p;
         _recordingStartedAt = DateTime.now();
@@ -458,33 +596,48 @@ class DeviceSession {
           _system('Recording approaching 3-minute limit (175s elapsed)');
         });
 
-        unawaited(
-          p.exitCode.then((code) {
-            if (_recordProcess == p) _recordProcess = null;
-            _recordLimitTimer?.cancel();
-          }),
-        );
+        unawaited(p.exitCode.then((_) => _onRecordProcessExit(p)));
         return true;
       }
 
       // screenrecord crashed early — try to kill it cleanly
-      try { p.kill(); } catch (_) {}
+      try {
+        p.kill();
+      } catch (_) {}
       _recordingStartError = 'Android screenrecord exited with code $exitCode.';
-      _system('screenrecord exited with code $exitCode — retrying with scrcpy --record');
+      _system(
+        'screenrecord exited with code $exitCode — retrying with scrcpy --record',
+      );
     } catch (e) {
       _recordingStartError = 'Could not launch Android screenrecord: $e';
-      _system('screenrecord failed to start: $e — retrying with scrcpy --record');
+      _system(
+        'screenrecord failed to start: $e — retrying with scrcpy --record',
+      );
     }
 
     // Clean up stale remote file from the failed attempt
     _currentRecordingDevicePath = null;
     try {
-      await processRunner.run(adbPath, ['-s', serial, 'shell', 'rm', '-f', remotePath]);
+      await processRunner.run(adbPath, [
+        '-s',
+        serial,
+        'shell',
+        'rm',
+        '-f',
+        remotePath,
+      ]);
     } catch (_) {}
 
     // --- Attempt 2: scrcpy -N --record (bypasses screenrecord binary) ---
     return _startScrcpyRecord(sanitizedSerial, timestamp, bitRate);
   }
+
+  /// On macOS the mirror pane works without the scrcpy program, so it never
+  /// offers to install it.
+  static String _scrcpyInstallAdvice() =>
+      Platform.isMacOS
+          ? 'install it (for example with "brew install scrcpy")'
+          : 'install it from the mirror pane';
 
   /// Falls back to recording via [scrcpy -N --record].
   /// The MP4 is written directly to the host's temp directory.
@@ -495,8 +648,9 @@ class DeviceSession {
   ) async {
     final scrcpyExe = ScrcpyResolver.findScrcpyExecutable();
     if (scrcpyExe == null) {
-      _recordingStartError = '${_recordingStartError ?? 'Android screenrecord failed.'} '
-          'scrcpy is not installed; install it from the mirror pane to enable the fallback.';
+      _recordingStartError =
+          '${_recordingStartError ?? 'Android screenrecord failed.'} '
+          'scrcpy is not installed; ${_scrcpyInstallAdvice()} to enable the fallback.';
       _system(_recordingStartError!);
       return false;
     }
@@ -522,11 +676,21 @@ class DeviceSession {
       ]);
 
       // scrcpy takes ~1 s to initialise; wait up to 3 s for it to stabilise
-      final exitCode = await _processExitCodeWithin(p, const Duration(seconds: 3));
+      final exitCode = await _processExitCodeWithin(
+        p,
+        const Duration(seconds: 3),
+      );
       if (exitCode != null) {
-        try { p.kill(); } catch (_) {}
-        _recordingStartError = 'scrcpy exited with code $exitCode while starting.';
+        try {
+          p.kill();
+        } catch (_) {}
+        _recordingStartError =
+            'scrcpy exited with code $exitCode while starting.';
         _system(_recordingStartError!);
+        return false;
+      }
+      if (_isDisposed) {
+        p.kill();
         return false;
       }
 
@@ -535,16 +699,12 @@ class DeviceSession {
       _usingScrcpyRecord = true;
       _scrcpyLocalRecordPath = localPath;
       // The new server(s) that appeared since we launched scrcpy are ours.
-      _scrcpyRecordServerPids =
-          (await _scrcpyServerPids()).difference(serversBefore);
+      _scrcpyRecordServerPids = (await _scrcpyServerPids()).difference(
+        serversBefore,
+      );
       _system('Recording started via scrcpy --record ($localPath)');
 
-      unawaited(
-        p.exitCode.then((code) {
-          if (_recordProcess == p) _recordProcess = null;
-          _recordLimitTimer?.cancel();
-        }),
-      );
+      unawaited(p.exitCode.then((_) => _onRecordProcessExit(p)));
       return true;
     } catch (e) {
       _recordingStartError = 'Could not launch scrcpy recording: $e';
@@ -569,7 +729,9 @@ class DeviceSession {
     const grace = Duration(seconds: 8);
 
     if (!_isWindows) {
-      try { p.kill(ProcessSignal.sigint); } catch (_) {}
+      try {
+        p.kill(ProcessSignal.sigint);
+      } catch (_) {}
       if (await _processExitCodeWithin(p, grace) != null) return;
     }
 
@@ -581,7 +743,9 @@ class DeviceSession {
       'scrcpy did not stop cleanly; force-killing it. '
       'The recording will probably be unplayable.',
     );
-    try { p.kill(); } catch (_) {}
+    try {
+      p.kill();
+    } catch (_) {}
   }
 
   /// PIDs of every scrcpy server process currently running on the device.
@@ -598,10 +762,9 @@ class DeviceSession {
         'com.genymobile.scrcpy.[S]erver',
       ]);
       if (res.exitCode != 0 || res.stdout is! String) return {};
-      return RegExp(r'\d+')
-          .allMatches(res.stdout as String)
-          .map((m) => m.group(0)!)
-          .toSet();
+      return RegExp(
+        r'\d+',
+      ).allMatches(res.stdout as String).map((m) => m.group(0)!).toSet();
     } catch (_) {
       return {};
     }
@@ -641,7 +804,23 @@ class DeviceSession {
 
   /// Stops screen recording, finalises the MP4, pulls it to the host (for the
   /// native screenrecord path), and returns the raw MP4 bytes.
-  Future<List<int>?> stopRecording() async {
+  ///
+  /// Concurrent calls share one stop and all receive the same bytes.
+  Future<List<int>?> stopRecording() {
+    final stopping =
+        _recordStopping ??= _stopRecording().whenComplete(() {
+          _recordStopping = null;
+          _recordingStartedAt = null;
+          _reportRecordingState();
+        });
+    _reportRecordingState();
+    return stopping;
+  }
+
+  Future<List<int>?> _stopRecording() async {
+    // A stop that overtakes its own start waits for it instead of missing it.
+    await _recordStarting;
+
     final p = _recordProcess;
     final remotePath = _currentRecordingDevicePath;
     final localPath = _scrcpyLocalRecordPath;
@@ -649,7 +828,6 @@ class DeviceSession {
     final serverPids = _scrcpyRecordServerPids;
 
     _recordLimitTimer?.cancel();
-    _recordingStartedAt = null;
     _usingScrcpyRecord = false;
     _scrcpyLocalRecordPath = null;
     _scrcpyRecordServerPids = {};
@@ -670,7 +848,9 @@ class DeviceSession {
       final file = File(localPath);
       if (await file.exists()) {
         final bytes = await file.readAsBytes();
-        try { await file.delete(); } catch (_) {}
+        try {
+          await file.delete();
+        } catch (_) {}
         _system('Recording finalised via scrcpy (${bytes.length} bytes)');
         return bytes;
       }
@@ -682,22 +862,33 @@ class DeviceSession {
     if (remotePath == null) return null;
 
     try {
-      // 1. Send SIGINT on the device to gracefully terminate screenrecord
-      //    so the MP4 moov atom is properly written.
-      //    If pkill is not permitted, kill the adb shell process directly.
-      final pkillResult = await processRunner.run(adbPath, [
-        '-s', serial, 'shell', 'pkill', '-2', 'screenrecord',
-      ]);
-
-      if (pkillResult.exitCode != 0) {
-        // pkill not permitted on this device — kill via the adb shell process
-        try { p?.kill(ProcessSignal.sigint); } catch (_) {
-          try { p?.kill(); } catch (_) {}
-        }
-      }
-
-      // 2. Wait for the process to exit (up to 6 s)
+      // [p] is null when the recorder already ended by itself; the file is
+      // complete then and only needs collecting.
       if (p != null) {
+        // 1. Send SIGINT on the device to gracefully terminate screenrecord
+        //    so the MP4 moov atom is properly written.
+        //    If pkill is not permitted, kill the adb shell process directly.
+        final pkillResult = await processRunner.run(adbPath, [
+          '-s',
+          serial,
+          'shell',
+          'pkill',
+          '-2',
+          'screenrecord',
+        ]);
+
+        if (pkillResult.exitCode != 0) {
+          // pkill not permitted on this device — kill via the adb shell process
+          try {
+            p.kill(ProcessSignal.sigint);
+          } catch (_) {
+            try {
+              p.kill();
+            } catch (_) {}
+          }
+        }
+
+        // 2. Wait for the process to exit (up to 6 s)
         try {
           await p.exitCode.timeout(const Duration(seconds: 6));
         } catch (_) {
@@ -711,14 +902,23 @@ class DeviceSession {
 
       // 3. Pull MP4 to a local temp file
       final localTemp =
-          '${Directory.systemTemp.path}/thruwire_${DateTime.now().millisecondsSinceEpoch}.mp4';
+          '${Directory.systemTemp.path}/${_tempFileName('thruwire', 'mp4')}';
       final pullResult = await processRunner.run(adbPath, [
-        '-s', serial, 'pull', remotePath, localTemp,
+        '-s',
+        serial,
+        'pull',
+        remotePath,
+        localTemp,
       ]);
 
       // 4. Delete the temp file from the device regardless of pull outcome
       await processRunner.run(adbPath, [
-        '-s', serial, 'shell', 'rm', '-f', remotePath,
+        '-s',
+        serial,
+        'shell',
+        'rm',
+        '-f',
+        remotePath,
       ]);
       _currentRecordingDevicePath = null;
 
@@ -730,12 +930,19 @@ class DeviceSession {
       final file = File(localTemp);
       if (await file.exists()) {
         final bytes = await file.readAsBytes();
-        try { await file.delete(); } catch (_) {}
-        _system('Recording successfully pulled and finalised (${bytes.length} bytes)');
+        try {
+          await file.delete();
+        } catch (_) {}
+        _system(
+          'Recording successfully pulled and finalised (${bytes.length} bytes)',
+        );
         return bytes;
       }
     } catch (e) {
       _system('Error stopping recording: $e');
+      // Do not leave it "finished": that would block every later recording.
+      _recordProcess = null;
+      _currentRecordingDevicePath = null;
     }
     return null;
   }
@@ -764,9 +971,8 @@ class DeviceSession {
     } catch (_) {}
 
     // Fallback: write PNG to /sdcard/tmp, pull, delete (safe on Windows exec-out)
-    final sanitizedSerial = serial.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final remotePath =
-        '/sdcard/thruwire_sc_${sanitizedSerial}_${DateTime.now().millisecondsSinceEpoch}.png';
+    final tempName = _tempFileName('thruwire_sc', 'png');
+    final remotePath = '/sdcard/$tempName';
     try {
       final captureResult = await processRunner.run(adbPath, [
         '-s',
@@ -778,8 +984,7 @@ class DeviceSession {
       ]);
       if (captureResult.exitCode != 0) return null;
 
-      final localTemp =
-          '${Directory.systemTemp.path}/thruwire_sc_${DateTime.now().millisecondsSinceEpoch}.png';
+      final localTemp = '${Directory.systemTemp.path}/$tempName';
       final pullResult = await processRunner.run(adbPath, [
         '-s',
         serial,
@@ -820,7 +1025,7 @@ class DeviceSession {
       bytes[0] == 0x89 &&
       bytes[1] == 0x50 && // P
       bytes[2] == 0x4E && // N
-      bytes[3] == 0x47;   // G
+      bytes[3] == 0x47; // G
 
   /// Starts the persistent `adb shell` used for input injection, if needed.
   ///
@@ -990,8 +1195,30 @@ class DeviceSession {
     return _runInput("input text '$escaped'");
   }
 
+  /// Performs [input], which must be [InputCommand.isComplete].
+  Future<bool> sendInput(InputCommand input) => switch (input.action) {
+    'tap' => sendInputTap(input.x!, input.y!),
+    'swipe' => sendInputSwipe(
+      input.x1!,
+      input.y1!,
+      input.x2!,
+      input.y2!,
+      input.durationMs ?? InputCommand.kDefaultSwipeMs,
+    ),
+    'key' => sendInputKey(input.keyCode!),
+    'text' => sendInputText(input.text!),
+    _ => Future.value(false),
+  };
+
   /// Launches an external scrcpy window for this device serial with zero host CPU cost.
-  Future<Map<String, dynamic>> launchScrcpy() async {
+  ///
+  /// Concurrent calls share one launch, so a double click opens one window.
+  Future<Map<String, dynamic>> launchScrcpy() =>
+      _scrcpyLaunching ??= _launchScrcpy().whenComplete(
+        () => _scrcpyLaunching = null,
+      );
+
+  Future<Map<String, dynamic>> _launchScrcpy() async {
     if (_isDisposed) {
       return {'status': 'error', 'message': 'Device session disposed'};
     }
@@ -1040,6 +1267,9 @@ class DeviceSession {
   }
 
   Future<bool> stopScrcpy() async {
+    // A stop that overtakes its own launch must still close that window.
+    await _scrcpyLaunching;
+
     final process = _scrcpyProcess;
     if (process == null) return false;
     _scrcpyProcess = null;
@@ -1066,6 +1296,9 @@ class DeviceSession {
         recordP.kill();
       } catch (_) {}
     }
+    _currentRecordingDevicePath = null;
+    _scrcpyLocalRecordPath = null;
+    _reportRecordingState();
 
     await killOrphans();
   }

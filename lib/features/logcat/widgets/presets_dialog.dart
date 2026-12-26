@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/filter_preset.dart';
-import '../../../src/palette.dart';
+import '../models/filter_preset.dart';
+import '../../../core/theme/palette.dart';
 
 /// Opens the filter presets management dialog.
 Future<void> showPresetsDialog({

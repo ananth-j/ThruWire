@@ -1,27 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'host_platform.dart';
+import 'tool_packages.dart';
+
 /// Resolves, downloads, and manages standalone scrcpy installations.
 class ScrcpyResolver {
-  static const String version = 'v5.0.1';
+  static const String version = 'v$kScrcpyVersion';
 
   /// Resolves the local tools directory for ThruWire dependencies.
   static Directory getLocalScrcpyDir() {
-    String basePath;
-    if (Platform.isWindows) {
-      final localApp = Platform.environment['LOCALAPPDATA'];
-      basePath =
-          localApp != null && localApp.isNotEmpty
-              ? '$localApp\\ThruWire\\tools\\scrcpy'
-              : '${Platform.environment['USERPROFILE'] ?? '.'}\\.ThruWire\\tools\\scrcpy';
-    } else if (Platform.isMacOS) {
-      final home = Platform.environment['HOME'] ?? '.';
-      basePath = '$home/Library/Application Support/ThruWire/tools/scrcpy';
-    } else {
-      final home = Platform.environment['HOME'] ?? '.';
-      basePath = '$home/.local/share/ThruWire/tools/scrcpy';
-    }
-    return Directory(basePath);
+    final host = HostPlatform.current();
+    return Directory(host.join(host.toolsDir, ['scrcpy']));
   }
 
   /// Optional override for testing or custom binary path.
@@ -131,8 +121,7 @@ class ScrcpyResolver {
         '/usr/local/bin/scrcpy',
         '/snap/bin/scrcpy',
         '/var/lib/flatpak/exports/bin/scrcpy',
-        if (home.isNotEmpty)
-          '$home/.local/share/flatpak/exports/bin/scrcpy',
+        if (home.isNotEmpty) '$home/.local/share/flatpak/exports/bin/scrcpy',
       ]) {
         if (File(p).existsSync()) return p;
       }
@@ -141,14 +130,29 @@ class ScrcpyResolver {
     return null;
   }
 
+  /// The `scrcpy-server` inside the macOS app, given the path of the app's
+  /// executable (`ThruWire.app/Contents/MacOS/ThruWire`).
+  static String bundledServerPath(String executable) =>
+      '${File(executable).parent.parent.path}/Resources/scrcpy/scrcpy-server';
+
+  /// Whether [serverPath] is the file that ships inside the macOS app.
+  static bool _isBundled(String serverPath, String executable) =>
+      serverPath == bundledServerPath(executable);
+
   /// Locates the `scrcpy-server` file shipped with scrcpy. It is pushed to the
   /// device so ThruWire can render the stream itself, without the scrcpy client.
   ///
-  /// Checks `SCRCPY_SERVER_PATH`, the directory of the resolved scrcpy binary,
-  /// the ThruWire tools directory and common package-manager share folders.
-  static String? findScrcpyServer() {
+  /// Checks `SCRCPY_SERVER_PATH`, the macOS app itself, the directory of the
+  /// resolved scrcpy binary, the ThruWire tools directory and common
+  /// package-manager share folders.
+  static String? findScrcpyServer({String? appExecutable}) {
     final env = Platform.environment['SCRCPY_SERVER_PATH'];
     if (env != null && env.isNotEmpty && File(env).existsSync()) return env;
+
+    final bundled = bundledServerPath(
+      appExecutable ?? Platform.resolvedExecutable,
+    );
+    if (File(bundled).existsSync()) return bundled;
 
     final exe = findScrcpyExecutable();
     if (exe != null && exe.contains(Platform.pathSeparator)) {
@@ -182,7 +186,13 @@ class ScrcpyResolver {
 
   /// Version string (e.g. `3.3.4`) the given `scrcpy-server` must be launched
   /// with. The server refuses to start when this does not match its own build.
-  static String serverVersionFor(String serverPath) {
+  static String serverVersionFor(String serverPath, {String? appExecutable}) {
+    // Its version is known. The lookups below would report the version of
+    // whatever scrcpy happens to be installed, which need not match.
+    if (_isBundled(serverPath, appExecutable ?? Platform.resolvedExecutable)) {
+      return kScrcpyVersion;
+    }
+
     final env = Platform.environment['SCRCPY_SERVER_VERSION'];
     if (env != null && env.isNotEmpty) return env;
 
@@ -209,86 +219,42 @@ class ScrcpyResolver {
     return version.startsWith('v') ? version.substring(1) : version;
   }
 
-  /// Detects whether the current macOS host is running on Apple Silicon (ARM64).
-  ///
-  /// Uses `uname -m` for a reliable hardware check, with a fallback to
-  /// [Platform.version] in case the subprocess cannot be spawned.
-  static bool _isMacArm64() {
-    try {
-      final res = Process.runSync('uname', ['-m']);
-      if (res.exitCode == 0) {
-        final arch = res.stdout.toString().trim().toLowerCase();
-        return arch == 'arm64' || arch == 'aarch64';
-      }
-    } catch (_) {}
-    // Fallback: Dart VM version string contains the target arch on Apple Silicon
-    return Platform.version.contains('arm64') ||
-        Platform.version.contains('aarch64');
-  }
+  /// Returns the official download URL for [host] (this computer unless given),
+  /// or `null` when no prebuilt binary is available for it.
+  static String? getDownloadUrl([HostPlatform? host]) =>
+      scrcpyPackageFor(host ?? HostPlatform.current())?.url;
 
-  /// Detects the CPU architecture on Linux using `uname -m`.
-  ///
-  /// Returns the raw machine string (e.g. `x86_64`, `aarch64`, `armv7l`).
-  static String _linuxArch() {
-    try {
-      final res = Process.runSync('uname', ['-m']);
-      if (res.exitCode == 0) {
-        return res.stdout.toString().trim().toLowerCase();
-      }
-    } catch (_) {}
-    return 'x86_64'; // safe default for desktop Linux
-  }
-
-  /// Returns the official download URL for the host operating system,
-  /// or `null` when no prebuilt binary is available for the current platform.
-  static String? getDownloadUrl() {
-    const base =
-        'https://github.com/Genymobile/scrcpy/releases/download/$version';
-    if (Platform.isWindows) {
-      // No native Windows ARM64 scrcpy binary exists upstream.
-      // The win64 (x86_64) release runs transparently via x64 emulation on
-      // Windows 11 ARM — this is the correct and only option for ARM Windows.
-      return '$base/scrcpy-win64-$version.zip';
-    } else if (Platform.isMacOS) {
-      // Use uname -m for reliable Apple Silicon vs Intel detection
-      return _isMacArm64()
-          ? '$base/scrcpy-macos-aarch64-$version.tar.gz'
-          : '$base/scrcpy-macos-x86_64-$version.tar.gz';
-    } else if (Platform.isLinux) {
-      final arch = _linuxArch();
-      if (arch == 'aarch64' || arch == 'arm64') {
-        // 64-bit ARM Linux (Raspberry Pi 4/5 64-bit, Asahi Linux, etc.)
-        return '$base/scrcpy-linux-aarch64-$version.tar.gz';
-      }
-      if (arch == 'x86_64' || arch == 'amd64') {
-        return '$base/scrcpy-linux-x86_64-$version.tar.gz';
-      }
-      // 32-bit ARM (armv7l, armhf) and other architectures have no official
-      // upstream binary — the user must install scrcpy via their system
-      // package manager (apt, pacman, etc.). Return null so the caller
-      // surfaces an appropriate message instead of downloading a broken binary.
-      return null;
-    }
-    return null;
-  }
+  static Future<Map<String, dynamic>>? _installing;
 
   /// Downloads and extracts the official scrcpy standalone release.
+  ///
+  /// Concurrent calls share one install: they would otherwise download to the
+  /// same temporary file and corrupt it.
   static Future<Map<String, dynamic>> installScrcpy({
+    void Function(String msg)? onStatus,
+  }) =>
+      _installing ??= _installScrcpy(
+        onStatus: onStatus,
+      ).whenComplete(() => _installing = null);
+
+  static Future<Map<String, dynamic>> _installScrcpy({
     void Function(String msg)? onStatus,
   }) async {
     if (installerOverride != null) {
       return installerOverride!(onStatus: onStatus);
     }
 
-    final downloadUrl = getDownloadUrl();
-    if (downloadUrl == null) {
-      // Build a helpful message: on Linux unsupported arch (e.g. armv7l) the
-      // user must install scrcpy via their system package manager.
-      final hint = Platform.isLinux
-          ? 'No prebuilt scrcpy binary is available for this CPU architecture '
-              '(${_linuxArch()}). Install scrcpy via your system package '
-              'manager (e.g. `apt install scrcpy`, `pacman -S scrcpy`).'
-          : 'No prebuilt scrcpy binary is available for this operating system.';
+    final host = HostPlatform.current();
+    final package = scrcpyPackageFor(host);
+    if (package == null) {
+      // On Linux, scrcpy is only published for x86_64. Everyone else has to
+      // install it via their system package manager.
+      final hint =
+          Platform.isLinux
+              ? 'No prebuilt scrcpy binary is available for this CPU architecture '
+                  '(${host.arch}). Install scrcpy via your system package '
+                  'manager (e.g. `apt install scrcpy`, `pacman -S scrcpy`).'
+              : 'No prebuilt scrcpy binary is available for this operating system.';
       return {'status': 'error', 'message': hint};
     }
 
@@ -297,7 +263,7 @@ class ScrcpyResolver {
       destDir.createSync(recursive: true);
     }
 
-    final ext = downloadUrl.endsWith('.zip') ? '.zip' : '.tar.gz';
+    final ext = package.url.endsWith('.zip') ? '.zip' : '.tar.gz';
     final tempFile = File(
       '${destDir.path}${Platform.pathSeparator}download_temp$ext',
     );
@@ -305,21 +271,12 @@ class ScrcpyResolver {
     try {
       onStatus?.call('Downloading scrcpy ($version)...');
 
-      final candidateUrls = [downloadUrl, 'https://gh-proxy.com/$downloadUrl'];
-
-      bool downloaded = false;
-      for (final url in candidateUrls) {
-        downloaded = await _downloadFile(url, tempFile, onStatus: onStatus);
-        if (downloaded) break;
-      }
-
-      if (!downloaded) {
-        return {
-          'status': 'error',
-          'message':
-              'Failed to download scrcpy from official releases or mirrors. Please check your network connection.',
-        };
-      }
+      final failure = await fetchVerified(
+        package,
+        tempFile,
+        fetch: (url, file) => _downloadFile(url, file, onStatus: onStatus),
+      );
+      if (failure != null) return {'status': 'error', 'message': failure};
 
       onStatus?.call('Extracting scrcpy archive...');
       // Extract using native tar or powershell Expand-Archive
@@ -384,6 +341,31 @@ class ScrcpyResolver {
       } catch (_) {}
       return {'status': 'error', 'message': 'Installation failed: $e'};
     }
+  }
+
+  /// Downloads [package] into [target], from GitHub or else from a mirror, and
+  /// accepts it only with the expected checksum. The mirror is run by someone
+  /// else, so what it sends must not be trusted.
+  ///
+  /// Returns null on success, else a message for the user; [target] does not
+  /// exist then.
+  static Future<String?> fetchVerified(
+    ToolPackage package,
+    File target, {
+    required Future<bool> Function(String url, File target) fetch,
+  }) async {
+    var mismatch = false;
+    for (final url in [package.url, 'https://gh-proxy.com/${package.url}']) {
+      if (await fetch(url, target)) {
+        if (await matchesChecksum(target, package)) return null;
+        mismatch = true;
+      }
+      if (target.existsSync()) target.deleteSync();
+    }
+    return mismatch
+        ? 'The downloaded scrcpy file is not the official one, so it was '
+            'deleted. Please try again later.'
+        : 'Failed to download scrcpy from official releases or mirrors. Please check your network connection.';
   }
 
   /// Downloads a file with multi-tier fallback: curl -> PowerShell (Windows) -> HttpClient.

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'bridge_endpoint.dart';
 import 'server/bridge_server.dart';
 
@@ -43,11 +45,19 @@ class BridgeStartResult {
 }
 
 class _EmbeddedBridge {
-  _EmbeddedBridge(this.isolate, this.control, this.port);
+  _EmbeddedBridge(this.isolate, this.control, this.port, this.exited);
   final Isolate isolate;
   final SendPort control;
   final int port;
+
+  /// Completes when the isolate has ended, for whatever reason.
+  final Future<void> exited;
 }
+
+/// adb used by every bridge started here instead of the discovered one. Tests
+/// set it so that no code path can reach a phone plugged into this machine.
+@visibleForTesting
+String? embeddedBridgeAdbPath;
 
 _EmbeddedBridge? _embedded;
 Future<BridgeStartResult>? _startingBridge;
@@ -82,8 +92,9 @@ Future<void> _bridgeIsolateMain(List<Object?> args) async {
   await for (final msg in controlPort) {
     if (msg == 'stop') {
       await server.stop();
-      controlPort.close();
-      break;
+      // Leave now, rather than whenever the last killed child process has been
+      // reaped: stopBridge() is waiting for this.
+      Isolate.exit();
     }
   }
 }
@@ -130,7 +141,7 @@ Future<_EmbeddedBridge?> _spawnBridge(int port, String? adbPath) async {
       return null;
     }
 
-    final bridge = _EmbeddedBridge(isolate, control, boundPort);
+    final bridge = _EmbeddedBridge(isolate, control, boundPort, exited.future);
     // If the isolate dies on its own, forget it so the next
     // ensureBridgeRunning() starts a fresh one instead of returning a dead port.
     unawaited(
@@ -207,23 +218,26 @@ Future<BridgeStartResult> ensureBridgeRunning({int? port, String? adbPath}) {
 
   return _startingBridge ??= _startBridge(
     requested,
-    adbPath,
+    adbPath ?? embeddedBridgeAdbPath,
   ).whenComplete(() => _startingBridge = null);
 }
 
-Future<void> stopBridge() async {
+/// Stops the embedded bridge, if there is one, and waits until it is gone.
+///
+/// It gets [grace] to end its adb and scrcpy processes and any recording on
+/// the device; after that it is killed.
+Future<void> stopBridge({Duration grace = const Duration(seconds: 2)}) async {
+  // One that is still starting would otherwise be missed and left running.
+  await _startingBridge;
+
   final bridge = _embedded;
   _embedded = null;
   _activePort = null;
+  if (bridge == null) return;
 
-  if (bridge != null) {
-    try {
-      bridge.control.send('stop');
-    } catch (_) {}
-    Future<void>.delayed(const Duration(milliseconds: 250), () {
-      try {
-        bridge.isolate.kill(priority: Isolate.immediate);
-      } catch (_) {}
-    });
-  }
+  bridge.control.send('stop');
+  await bridge.exited.timeout(
+    grace,
+    onTimeout: () => bridge.isolate.kill(priority: Isolate.immediate),
+  );
 }

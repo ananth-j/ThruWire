@@ -1,5 +1,5 @@
 import '../../../core/utils/string_match.dart';
-import 'log_entry.dart';
+import '../../../protocol/models/log_entry.dart';
 
 /// Display mode for Android system noise suppression.
 enum NoiseFilterMode {
@@ -21,6 +21,7 @@ enum _TagNoiseKind { noise, artOrZygote, clean }
 class NoiseFilter {
   static final Map<String, _TagNoiseKind> _tagKindCache = {};
   static const int _maxTagCacheSize = 1024;
+
   /// Normalized lowercase set of Android OS daemon and framework tags that frequently
   /// spam logcat without providing user-app debugging value.
   static final Set<String> _knownNoiseTagsLower = {
@@ -153,11 +154,7 @@ class NoiseFilter {
   /// 1. Severity 'W' (Warning), 'E' (Error), 'F' / 'S' (Fatal / Assert) are **never** noise.
   ///    Crashes, runtime exceptions, and warnings must always remain visible.
   /// 2. If [appPid] or [packageFilter] is specified and matches the entry, it is **never** noise.
-  static bool isNoise(
-    LogEntry entry, {
-    int? appPid,
-    String? packageFilter,
-  }) {
+  static bool isNoise(LogEntry entry, {int? appPid, String? packageFilter}) {
     // 1. Warnings, errors, and fatal crashes are NEVER suppressed as noise.
     if (entry.rank >= 3) return false;
 

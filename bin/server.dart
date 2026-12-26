@@ -10,7 +10,7 @@
 import 'dart:io';
 
 import 'package:thruwire/bridge/bridge_endpoint.dart';
-import 'package:thruwire/src/bridge_server_io.dart';
+import 'package:thruwire/bridge/server/bridge_server.dart';
 
 Future<void> main(List<String> args) async {
   final portArg = _argValue(args, '--port');
@@ -22,13 +22,13 @@ Future<void> main(List<String> args) async {
     );
     exit(64);
   }
-  final adb = Platform.environment['ADB'] ?? findAdbPath();
+  final adb = Platform.environment['ADB'];
   final token = _argValue(args, '--token');
   final requireAuth = args.contains('--auth') || token != null;
 
   final server = LogcatBridgeServer(
     port: port,
-    adbPath: adb,
+    adbPath: adb == null || adb.isEmpty ? null : adb,
     authToken: token,
     requireAuth: requireAuth,
     onLog: stdout.writeln,

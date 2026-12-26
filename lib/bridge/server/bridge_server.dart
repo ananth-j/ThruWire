@@ -2,12 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
+import '../../protocol/commands.dart';
 import '../../protocol/messages.dart';
+import '../../protocol/models/adb_status.dart';
+import '../../protocol/models/recording_info.dart';
 import 'device_session.dart';
+import 'runners/adb_installer.dart';
+import 'runners/adb_locator.dart';
 import 'runners/adb_tracker.dart';
 import 'runners/process_runner.dart';
 import 'runners/scrcpy_resolver.dart';
+import 'runners/tool_download.dart';
 
 /// Version reported in the WebSocket handshake and by `GET /api/health`.
 const String kServerVersion = '1.0.0';
@@ -16,8 +23,15 @@ const String kServerVersion = '1.0.0';
 /// apart from any other program that happens to hold the same port.
 const String kBridgeAppId = 'thruwire-bridge';
 
+/// Largest `POST /api/input` body. A real command is far smaller.
+const int kMaxInputBodyBytes = 64 * 1024;
+
 const Duration kFlushInterval = Duration(milliseconds: 100);
 const Duration kPidPollInterval = Duration(seconds: 2);
+
+/// How often to look for adb while there is none, so that one the user
+/// installs by hand is picked up too.
+const Duration kAdbSearchInterval = Duration(seconds: 5);
 
 /// Generates a cryptographically secure random token.
 String generateAuthToken([int length = 32]) {
@@ -26,105 +40,25 @@ String generateAuthToken([int length = 32]) {
   return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 }
 
-/// Resolves the adb binary path by checking environment variables,
-/// system PATH, and standard platform SDK directories.
-String findAdbPath() {
-  final env = Platform.environment['ADB'];
-  if (env != null && env.isNotEmpty && File(env).existsSync()) {
-    return env;
-  }
-
-  // Check if standard 'adb' command is executable in PATH
-  try {
-    final res = Process.runSync('adb', ['version']);
-    if (res.exitCode == 0) return 'adb';
-  } catch (_) {}
-
-  // Fallbacks by OS
-  if (Platform.isWindows) {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    if (localAppData != null && localAppData.isNotEmpty) {
-      final p = '$localAppData\\Android\\sdk\\platform-tools\\adb.exe';
-      if (File(p).existsSync()) return p;
-    }
-    final androidHome =
-        Platform.environment['ANDROID_HOME'] ??
-        Platform.environment['ANDROID_SDK_ROOT'];
-    if (androidHome != null && androidHome.isNotEmpty) {
-      final p = '$androidHome\\platform-tools\\adb.exe';
-      if (File(p).existsSync()) return p;
-    }
-    const standardWin = r'C:\Android\platform-tools\adb.exe';
-    if (File(standardWin).existsSync()) return standardWin;
-  } else if (Platform.isMacOS) {
-    final home = Platform.environment['HOME'];
-    if (home != null && home.isNotEmpty) {
-      final p = '$home/Library/Android/sdk/platform-tools/adb';
-      if (File(p).existsSync()) return p;
-    }
-    // ANDROID_HOME / ANDROID_SDK_ROOT are common on CI and developer machines
-    final androidHome =
-        Platform.environment['ANDROID_HOME'] ??
-        Platform.environment['ANDROID_SDK_ROOT'];
-    if (androidHome != null && androidHome.isNotEmpty) {
-      final p = '$androidHome/platform-tools/adb';
-      if (File(p).existsSync()) return p;
-    }
-    for (final p in ['/opt/homebrew/bin/adb', '/usr/local/bin/adb']) {
-      if (File(p).existsSync()) return p;
-    }
-  } else if (Platform.isLinux) {
-    final home = Platform.environment['HOME'];
-    if (home != null && home.isNotEmpty) {
-      final p = '$home/Android/Sdk/platform-tools/adb';
-      if (File(p).existsSync()) return p;
-    }
-    // ANDROID_HOME / ANDROID_SDK_ROOT are common on CI and developer machines
-    final androidHome =
-        Platform.environment['ANDROID_HOME'] ??
-        Platform.environment['ANDROID_SDK_ROOT'];
-    if (androidHome != null && androidHome.isNotEmpty) {
-      final p = '$androidHome/platform-tools/adb';
-      if (File(p).existsSync()) return p;
-    }
-    for (final p in [
-      '/usr/bin/adb',
-      '/usr/local/bin/adb',
-      '/snap/bin/adb',
-    ]) {
-      if (File(p).existsSync()) return p;
-    }
-  }
-
-  return 'adb';
-}
-
-/// Backwards-compatible device info model for bridge clients.
-class ServerDeviceInfo {
-  ServerDeviceInfo(this.serial, this.model, {this.isAuthorized = true});
-  final String serial;
-  final String? model;
-  final bool isAuthorized;
-
-  Map<String, dynamic> toJson() => {
-    'serial': serial,
-    'model': model,
-    'authorized': isAuthorized,
-  };
-}
-
 /// Standalone Dart Bridge server managing ADB communication, per-device sessions,
 /// and WebSocket/HTTP multiplexing.
 class LogcatBridgeServer {
+  /// Uses the adb at [adbPath] if given. Otherwise [locateAdb] looks for one,
+  /// and when there is none clients can have [adbInstaller] download it.
   LogcatBridgeServer({
     this.port = 8080,
     this.webRoot,
     String? adbPath,
+    String? Function() locateAdb = findInstalledAdb,
+    AdbInstaller? adbInstaller,
+    this.adbSearchInterval = kAdbSearchInterval,
     this.processRunner = const RealProcessRunner(),
     this.onLog,
     String? authToken,
     bool requireAuth = false,
-  }) : adbPath = adbPath ?? findAdbPath(),
+  }) : _locateAdb = locateAdb,
+       _adbInstaller = adbInstaller ?? AdbInstaller(),
+       _adbPath = adbPath ?? locateAdb(),
        authToken =
            (requireAuth && (authToken == null || authToken.isEmpty))
                ? generateAuthToken()
@@ -132,10 +66,22 @@ class LogcatBridgeServer {
 
   final int port;
   final String? webRoot;
-  final String adbPath;
   final ProcessRunner processRunner;
+  final Duration adbSearchInterval;
   final void Function(String text)? onLog;
   final String? authToken;
+
+  final String? Function() _locateAdb;
+  final AdbInstaller _adbInstaller;
+
+  /// Null while this computer has no adb.
+  String? _adbPath;
+  String get adbPath => _adbPath ?? 'adb';
+
+  AdbStatus _adbStatus = AdbStatus.ready;
+  AdbStatus get adbStatus => _adbStatus;
+  Future<String>? _adbInstall;
+  Timer? _adbSearchTimer;
 
   HttpServer? _server;
   AdbTracker? _tracker;
@@ -175,39 +121,166 @@ class LogcatBridgeServer {
       _log('Session auth token: $authToken');
     }
     if (webRoot != null) _log('serving web build from $webRoot');
-    _log('adb: $adbPath');
-
-    // Start push-based device tracker (Phase 1.5.4)
-    _tracker = AdbTracker(
-      adbPath: adbPath,
-      processRunner: processRunner,
-      onDevicesChanged: _onDevicesChanged,
-      onError: (err) => _log('[tracker] $err'),
-    );
-    await _tracker!.start();
+    if (_adbPath != null) {
+      await _startTracker();
+    } else {
+      _waitForAdb();
+    }
 
     // Start periodic background tasks
     _flushTimer = Timer.periodic(kFlushInterval, (_) => _flushAllSessions());
     _pidTimer = Timer.periodic(kPidPollInterval, (_) => _resolveActivePids());
 
-    _listenServer();
+    _listenServer(_server!);
     return true;
   }
 
+  // ---------------------------------------------------------------- adb
+
+  /// Start push-based device tracker (Phase 1.5.4)
+  Future<void> _startTracker() {
+    _log('adb: $adbPath');
+    final tracker =
+        _tracker = AdbTracker(
+          adbPath: adbPath,
+          processRunner: processRunner,
+          onDevicesChanged: _onDevicesChanged,
+          onError: (err) => _log('[tracker] $err'),
+        );
+    return tracker.start();
+  }
+
+  void _waitForAdb() {
+    _log('adb: not installed');
+    _statusText = 'adb not installed';
+    _adbStatus = _missingAdb();
+    _adbSearchTimer = Timer.periodic(adbSearchInterval, (_) {
+      if (_adbInstall != null) return;
+      final found = _locateAdb();
+      if (found != null) _useAdb(found);
+    });
+  }
+
+  AdbStatus _missingAdb([String? error]) {
+    final package = _adbInstaller.package;
+    return AdbStatus(
+      AdbState.missing,
+      canInstall: package != null,
+      downloadSize: package?.size,
+      message: error ?? (package == null ? _adbInstaller.manualHint : null),
+    );
+  }
+
+  /// Switches to an adb that turned up after the start.
+  void _useAdb(String path) {
+    if (_isDisposed || _adbPath != null) return;
+    _adbSearchTimer?.cancel();
+    _adbPath = path;
+    _adbStatus = AdbStatus.ready;
+    _statusText = 'starting';
+    _broadcastStatus();
+    // Not awaited: the first call starts the adb daemon, which takes seconds.
+    unawaited(_startTracker());
+  }
+
+  /// Downloads adb and switches to it. Concurrent calls share one download.
+  Future<String> _installAdb() =>
+      _adbInstall ??= _runAdbInstall().whenComplete(() => _adbInstall = null);
+
+  Future<String> _runAdbInstall() async {
+    void report(double? progress) {
+      if (_isDisposed) return;
+      _adbStatus = AdbStatus(
+        AdbState.installing,
+        canInstall: true,
+        downloadSize: _adbInstaller.package?.size,
+        progress: progress,
+      );
+      _broadcastStatus();
+    }
+
+    var lastPercent = -1;
+    try {
+      final path = await _adbInstaller.install(
+        onProgress: (phase, progress) {
+          // Chunks are small; one message per percent is plenty.
+          final percent = progress == null ? -1 : (progress * 100).floor();
+          if (progress != null && percent == lastPercent) return;
+          lastPercent = percent;
+          report(progress == null ? null : percent / 100);
+        },
+      );
+      _log('adb installed: $path');
+      _useAdb(path);
+      return path;
+    } on ToolInstallException catch (e) {
+      _log('adb installation failed: $e');
+      if (!_isDisposed) {
+        _adbStatus = _missingAdb(e.message);
+        _broadcastStatus();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _handleAdbStatus(HttpRequest req) => _respondJson(req, {
+    ..._adbStatus.toJson(),
+    if (_adbPath != null) 'path': _adbPath,
+  });
+
+  /// Google only allows the use of adb to people who accept its terms, so the
+  /// client has to say that the user did.
+  Future<void> _handleAdbInstall(HttpRequest req) async {
+    final existing = _adbPath;
+    if (existing != null) {
+      return _respondJson(req, {'status': 'ok', 'path': existing});
+    }
+    if (req.uri.queryParameters['acceptLicense'] != 'true') {
+      return _respondJson(req, {
+        'status': 'error',
+        'message':
+            'The user must accept the Android SDK License Agreement '
+            '($kAndroidSdkTermsUrl). Pass acceptLicense=true once they did.',
+      }, status: HttpStatus.badRequest);
+    }
+    try {
+      final path = await _installAdb();
+      return _respondJson(req, {'status': 'ok', 'path': path});
+    } on ToolInstallException catch (e) {
+      return _respondJson(req, {
+        'status': 'error',
+        'message': e.message,
+      }, status: HttpStatus.internalServerError);
+    }
+  }
+
+  // ---------------------------------------------------------------- Requests
+
+  static bool _isLoopbackName(String host) =>
+      const {'localhost', '127.0.0.1', '::1'}.contains(host.toLowerCase());
+
   /// Validates the Origin header to prevent Cross-Site WebSocket Hijacking (CSWSH)
   /// and cross-origin attacks from malicious browser websites.
+  ///
+  /// Browsers also omit Origin on simple GETs (an `<img>` tag, for example), so
+  /// this check alone does not protect anything reachable by GET. That is why
+  /// every endpoint with a side effect is POST-only: see [_routes].
   bool _isValidOrigin(HttpRequest req) {
     final origin = req.headers.value('origin');
     // Non-browser clients (native desktop Flutter, curl, adb) omit the Origin header
     if (origin == null || origin.isEmpty) return true;
-    try {
-      final uri = Uri.parse(origin);
-      final host = uri.host.toLowerCase();
-      if (host == 'localhost' || host == '127.0.0.1' || host == '::1') {
-        return true;
-      }
-    } catch (_) {}
-    return false;
+    return _isLoopbackName(Uri.tryParse(origin)?.host ?? '');
+  }
+
+  /// Rejects requests addressed to any name other than loopback.
+  ///
+  /// With DNS rebinding a website points its own domain at 127.0.0.1, which
+  /// makes its requests same-origin (no Origin header on GET, readable
+  /// responses). The Host header still carries the site's own name.
+  bool _isValidHost(HttpRequest req) {
+    final host = req.headers.value('host');
+    if (host == null || host.isEmpty) return true; // HTTP/1.0, not a browser
+    return _isLoopbackName(Uri.tryParse('http://$host')?.host ?? '');
   }
 
   /// Checks authentication token when token authentication is enabled.
@@ -230,94 +303,165 @@ class LogcatBridgeServer {
     return false;
   }
 
-  void _listenServer() async {
-    final server = _server;
-    if (server == null) return;
+  /// Every API endpoint with the one method it accepts.
+  ///
+  /// Anything that changes state or acts on a device must be POST. Browsers
+  /// always send an Origin header with a cross-site POST, which
+  /// [_isValidOrigin] rejects; a cross-site GET can arrive without one.
+  late final Map<String, (String, Future<void> Function(HttpRequest))> _routes =
+      {
+        '/api/health': ('GET', _handleHealth),
+        '/api/adb/status': ('GET', _handleAdbStatus),
+        '/api/adb/install': ('POST', _handleAdbInstall),
+        '/api/screenshot': ('GET', _handleScreenshot),
+        '/api/record/start': ('POST', _handleRecordStart),
+        '/api/record/stop': ('POST', _handleRecordStop),
+        '/api/scrcpy/status': ('GET', _handleScrcpyStatus),
+        '/api/scrcpy/launch': ('POST', _handleScrcpyLaunch),
+        '/api/scrcpy/stop': ('POST', _handleScrcpyStop),
+        '/api/scrcpy/install': ('POST', _handleScrcpyInstall),
+        '/api/input': ('POST', _handleInput),
+      };
 
+  /// Serves each request on its own: a slow one (a recording being pulled, a
+  /// scrcpy download) must not delay the others, and one that throws must not
+  /// stop the server.
+  void _listenServer(HttpServer server) {
+    server.listen(
+      (req) => unawaited(_handleRequestSafely(req)),
+      onError: (Object e) => _log('[bridge] connection error: $e'),
+    );
+  }
+
+  Future<void> _handleRequestSafely(HttpRequest req) async {
     try {
-      await for (final req in server) {
-        if (_isDisposed) break;
-
-        // Origin check to prevent Cross-Site WebSocket Hijacking (CSWSH)
-        if (!_isValidOrigin(req)) {
-          req.response
-            ..statusCode = HttpStatus.forbidden
-            ..write('Forbidden: Invalid Origin');
-          await req.response.close();
-          continue;
-        }
-
-        // Static asset requests when serving a web bundle
-        final isStaticAsset =
-            webRoot != null &&
-            (req.uri.path == '/' ||
-                req.uri.path == '/index.html' ||
-                req.uri.path.startsWith('/assets/') ||
-                req.uri.path.endsWith('.js') ||
-                req.uri.path.endsWith('.css') ||
-                req.uri.path.endsWith('.wasm') ||
-                req.uri.path.endsWith('.png') ||
-                req.uri.path.endsWith('.svg') ||
-                req.uri.path.endsWith('.json'));
-
-        // Token authentication check
-        if (!isStaticAsset && !_isAuthorized(req)) {
-          req.response
-            ..statusCode = HttpStatus.unauthorized
-            ..write('Unauthorized: Missing or invalid authentication token');
-          await req.response.close();
-          continue;
-        }
-
-        if (req.uri.path == '/ws' &&
-            WebSocketTransformer.isUpgradeRequest(req)) {
-          final socket = await WebSocketTransformer.upgrade(req);
-          _onClient(socket);
-        } else if (req.uri.path == '/api/health') {
-          await _handleHealth(req);
-        } else if (req.uri.path == '/api/scrcpy/launch') {
-          await _handleScrcpyLaunch(req);
-        } else if (req.uri.path == '/api/scrcpy/stop') {
-          await _handleScrcpyStop(req);
-        } else if (req.uri.path == '/api/scrcpy/status') {
-          await _handleScrcpyStatus(req);
-        } else if (req.uri.path == '/api/scrcpy/install') {
-          await _handleScrcpyInstall(req);
-        } else if (req.uri.path == '/api/input') {
-          // Not awaited: this waits for the device to run the command, which
-          // takes about a second on real hardware. Every other handler is
-          // awaited inline, so awaiting this one too would stall all other
-          // requests, including WebSocket upgrades, behind each input call.
-          unawaited(_handleInputSafely(req));
-        } else if (req.uri.path == '/api/screenshot') {
-          await _handleScreenshot(req);
-        } else if (req.uri.path == '/api/record/start') {
-          await _handleRecordStart(req);
-        } else if (req.uri.path == '/api/record/stop') {
-          await _handleRecordStop(req);
-        } else if (webRoot != null) {
-          await _serveStatic(req, webRoot!);
-        } else {
-          req.response
-            ..statusCode = HttpStatus.notFound
-            ..write('logcat bridge. connect a websocket to /ws');
-          await req.response.close();
-        }
+      await _handleRequest(req);
+    } catch (e) {
+      _log('[bridge] ${req.method} ${req.uri.path} failed: $e');
+      try {
+        await _respondText(
+          req,
+          HttpStatus.internalServerError,
+          'Internal bridge error',
+        );
+      } catch (_) {
+        // The response had already started, or the client is gone.
       }
-    } catch (_) {
-      // Server closed
     }
+  }
+
+  Future<void> _handleRequest(HttpRequest req) async {
+    if (_isDisposed) {
+      return _respondText(
+        req,
+        HttpStatus.serviceUnavailable,
+        'Bridge is stopping',
+      );
+    }
+
+    if (!_isValidHost(req)) {
+      return _respondText(req, HttpStatus.forbidden, 'Forbidden: Invalid Host');
+    }
+
+    // Origin check to prevent Cross-Site WebSocket Hijacking (CSWSH)
+    if (!_isValidOrigin(req)) {
+      return _respondText(
+        req,
+        HttpStatus.forbidden,
+        'Forbidden: Invalid Origin',
+      );
+    }
+
+    // Percent-encoding is decoded on first access and throws when it is not
+    // valid UTF-8. Do that here so handlers can read parameters freely.
+    try {
+      req.uri.queryParameters;
+    } catch (_) {
+      return _respondText(req, HttpStatus.badRequest, 'Malformed query string');
+    }
+
+    final path = req.uri.path;
+
+    // Static asset requests when serving a web bundle
+    final isStaticAsset =
+        webRoot != null &&
+        (path == '/' ||
+            path == '/index.html' ||
+            path.startsWith('/assets/') ||
+            path.endsWith('.js') ||
+            path.endsWith('.css') ||
+            path.endsWith('.wasm') ||
+            path.endsWith('.png') ||
+            path.endsWith('.svg') ||
+            path.endsWith('.json'));
+
+    // Token authentication check
+    if (!isStaticAsset && !_isAuthorized(req)) {
+      return _respondText(
+        req,
+        HttpStatus.unauthorized,
+        'Unauthorized: Missing or invalid authentication token',
+      );
+    }
+
+    if (path == '/ws' && WebSocketTransformer.isUpgradeRequest(req)) {
+      _onClient(await WebSocketTransformer.upgrade(req));
+      return;
+    }
+
+    final route = _routes[path];
+    if (route != null) {
+      final (method, handler) = route;
+      if (req.method != method) {
+        req.response.headers.set(HttpHeaders.allowHeader, method);
+        return _respondText(
+          req,
+          HttpStatus.methodNotAllowed,
+          '$path only accepts $method',
+        );
+      }
+      return handler(req);
+    }
+
+    if (webRoot != null) return _serveStatic(req, webRoot!);
+
+    return _respondText(
+      req,
+      HttpStatus.notFound,
+      'logcat bridge. connect a websocket to /ws',
+    );
+  }
+
+  Future<void> _respondText(HttpRequest req, int status, String body) async {
+    req.response
+      ..statusCode = status
+      ..headers.contentType = ContentType.text
+      ..write(body);
+    await req.response.close();
+  }
+
+  Future<void> _respondJson(
+    HttpRequest req,
+    Map<String, dynamic> body, {
+    int status = HttpStatus.ok,
+  }) async {
+    req.response
+      ..statusCode = status
+      ..headers.contentType = ContentType.json
+      ..write(jsonEncode(body));
+    await req.response.close();
   }
 
   Future<void> stop() async {
     _isDisposed = true;
+    _adbSearchTimer?.cancel();
     _flushTimer?.cancel();
     _pidTimer?.cancel();
 
     await _tracker?.stop();
     _tracker = null;
 
-    for (final session in _sessions.values) {
+    for (final session in _sessions.values.toList()) {
       try {
         await session.dispose();
       } catch (_) {}
@@ -358,6 +502,7 @@ class LogcatBridgeServer {
           }
         },
         onSystemMessage: (msg) => _log(msg),
+        onRecordingStateChange: _broadcastStatus,
       );
       // Clean up any lingering screenrecord orphans on initialization
       unawaited(session.killOrphans());
@@ -389,12 +534,12 @@ class LogcatBridgeServer {
         unawaited(session.startLogcat());
       }
     } else {
-      final unauthorized =
-          currentDevices.where((d) => !d.isAuthorized).toList();
-      if (unauthorized.isNotEmpty) {
-        _statusText = 'unauthorized';
-      } else {
+      if (currentDevices.isEmpty) {
         _statusText = 'no device';
+      } else if (currentDevices.every((d) => d.lacksUsbPermission)) {
+        _statusText = 'no USB permission';
+      } else {
+        _statusText = 'unauthorized';
       }
     }
 
@@ -476,33 +621,26 @@ class LogcatBridgeServer {
   }
 
   Future<void> _resolveActivePids() async {
-    final active = _activeSerial();
-    final activeSession = active != null ? _sessions[active] : null;
-    final prevPid = activeSession?.appPid;
-    final prevStatus = activeSession?.status;
-
-    for (final entry in _sessions.entries) {
-      if (entry.value.status == 'connected') {
-        await entry.value.resolvePid();
+    var changed = false;
+    // Copied: devices can be plugged in or out while resolvePid() waits on
+    // adb, and changing the map mid-iteration throws.
+    for (final session in _sessions.values.toList()) {
+      if (session.status == 'connected' && await session.resolvePid()) {
+        changed = true;
       }
     }
-
-    if (activeSession != null &&
-        (activeSession.appPid != prevPid ||
-            activeSession.status != prevStatus)) {
-      _broadcastStatus();
-    }
+    if (changed) _broadcastStatus();
   }
 
   void _flushAllSessions() {
-    if (_clients.isEmpty) return;
-
+    // Runs with no client connected too: flushing is what moves pending lines
+    // into the bounded history, so skipping it lets them pile up forever.
     for (final entry in _sessions.entries) {
       final serial = entry.key;
       final session = entry.value;
       final batch = session.flushPending();
-      if (batch.isNotEmpty) {
-        _broadcast({'type': 'lines', 'serial': serial, 'lines': batch});
+      if (batch.isNotEmpty && _clients.isNotEmpty) {
+        _broadcast(LogBatchMessage(batch, serial: serial));
       }
     }
   }
@@ -510,196 +648,180 @@ class LogcatBridgeServer {
   // ---------------------------------------------------------------- WebSocket clients
 
   void _onClient(WebSocket socket) {
+    if (_isDisposed) {
+      unawaited(socket.close());
+      return;
+    }
     _clients.add(socket);
 
+    void send(BridgeMessage msg) => socket.add(jsonEncode(msg.toJson()));
+
     // Send handshake and current status
-    socket.add(
-      jsonEncode({
-        'type': 'handshake',
-        'protocolVersion': kProtocolVersion,
-        'serverVersion': kServerVersion,
-      }),
+    send(
+      const HandshakeMessage(
+        protocolVersion: kProtocolVersion,
+        serverVersion: kServerVersion,
+      ),
     );
 
     final serial = _activeSerial();
     if (serial != null) {
-      final session = _getOrCreateSession(serial);
-      socket.add(
-        jsonEncode({
-          'type': 'history',
-          'serial': serial,
-          'lines': session.history,
-        }),
-      );
+      send(HistoryMessage(_getOrCreateSession(serial).history, serial: serial));
     }
 
-    socket.add(jsonEncode(_statusMessage()));
+    send(_statusMessage());
 
     socket.listen(
-      (dynamic data) => _onCommand(data),
-      onDone: () => _clients.remove(socket),
-      onError: (_) => _clients.remove(socket),
+      (dynamic data) => unawaited(_onCommandSafely(socket, data)),
+      onDone: () => _dropClient(socket),
+      onError: (_) => _dropClient(socket),
       cancelOnError: true,
     );
   }
 
-  Future<void> _onCommand(dynamic data) async {
-    Map<String, dynamic> cmd;
-    try {
-      cmd = jsonDecode(data as String) as Map<String, dynamic>;
-    } catch (_) {
-      return;
-    }
-
-    final targetSerial = (cmd['serial'] as String?)?.trim() ?? _activeSerial();
-    if (targetSerial != null && !DeviceSession.isValidSerial(targetSerial)) {
-      _log('[bridge] Command rejected: invalid serial format "$targetSerial"');
-      return;
-    }
-
-    // Commands below that act on a device would otherwise create a session
-    // (and spawn adb) for whatever serial the client names.
-    const deviceCommands = {'filter', 'clear', 'restart', 'scrcpy', 'input'};
-    if (deviceCommands.contains(cmd['cmd']) &&
-        targetSerial != null &&
-        !_isKnownDevice(targetSerial)) {
-      _log(
-        '[bridge] Command "${cmd['cmd']}" rejected: "$targetSerial" is not a '
-        'connected, authorized device',
-      );
-      return;
-    }
-
-    switch (cmd['cmd']) {
-      case 'hello':
-        final clientVersion =
-            cmd['protocolVersion'] as int? ?? cmd['version'] as int? ?? 1;
-        if (clientVersion != kProtocolVersion) {
-          _log(
-            '[bridge] Client version mismatch: client=$clientVersion, server=$kProtocolVersion',
-          );
-        }
-        _broadcastStatus();
-        break;
-
-      case 'filter':
-        final pkg = (cmd['package'] as String?)?.trim();
-        if (targetSerial != null) {
-          final session = _getOrCreateSession(targetSerial);
-          session.setPackageFilter(pkg);
-          await session.resolvePid();
-        }
-        _broadcastStatus();
-        break;
-
-      case 'clear':
-        if (targetSerial != null) {
-          final session = _getOrCreateSession(targetSerial);
-          await session.clear();
-        }
-        _broadcast({
-          'type': 'clear',
-          if (targetSerial != null) 'serial': targetSerial,
-        });
-        break;
-
-      case 'restart':
-        if (targetSerial != null) {
-          final session = _getOrCreateSession(targetSerial);
-          await session.startLogcat();
-        }
-        break;
-
-      case 'device':
-        final serial = (cmd['serial'] as String?)?.trim();
-        _selectedDevice = (serial == null || serial.isEmpty) ? null : serial;
-        final newActive = _activeSerial();
-        if (newActive != null) {
-          final session = _getOrCreateSession(newActive);
-          if (session.status != 'connected') {
-            await session.startLogcat();
-          }
-          _broadcast({
-            'type': 'history',
-            'serial': newActive,
-            'lines': session.history,
-          });
-        }
-        _broadcastStatus();
-        break;
-
-      case 'scrcpy':
-        if (targetSerial != null) {
-          final session = _getOrCreateSession(targetSerial);
-          await session.launchScrcpy();
-        }
-        break;
-
-      case 'input':
-        if (targetSerial != null) {
-          final session = _getOrCreateSession(targetSerial);
-          final action = cmd['action'] as String?;
-          bool? ok;
-          switch (action) {
-            case 'tap':
-              final x = (cmd['x'] as num?)?.toInt();
-              final y = (cmd['y'] as num?)?.toInt();
-              if (x != null && y != null) ok = await session.sendInputTap(x, y);
-              break;
-            case 'swipe':
-              final x1 = (cmd['x1'] as num?)?.toInt();
-              final y1 = (cmd['y1'] as num?)?.toInt();
-              final x2 = (cmd['x2'] as num?)?.toInt();
-              final y2 = (cmd['y2'] as num?)?.toInt();
-              final d = (cmd['durationMs'] as num?)?.toInt() ?? 300;
-              if (x1 != null && y1 != null && x2 != null && y2 != null) {
-                ok = await session.sendInputSwipe(x1, y1, x2, y2, d);
-              }
-              break;
-            case 'key':
-              final keyCode = (cmd['keyCode'] as num?)?.toInt();
-              if (keyCode != null) ok = await session.sendInputKey(keyCode);
-              break;
-            case 'text':
-              final text = cmd['text'] as String?;
-              if (text != null) ok = await session.sendInputText(text);
-              break;
-          }
-          if (ok == false) {
-            _log('[bridge] input "$action" failed on $targetSerial');
-          }
-        }
-        break;
+  void _dropClient(WebSocket socket) {
+    _clients.remove(socket);
+    for (final session in _sessions.values) {
+      session.watchPackages(socket, const []);
     }
   }
 
-  Map<String, dynamic> _statusMessage() {
+  /// An uncaught error here would be fatal to the whole bridge isolate, so a
+  /// malformed command (say, a numeric `serial`) is logged and dropped.
+  Future<void> _onCommandSafely(WebSocket client, dynamic data) async {
+    try {
+      await _onCommand(client, data);
+    } catch (e) {
+      _log('[bridge] command failed: $e');
+    }
+  }
+
+  Future<void> _onCommand(WebSocket client, dynamic data) async {
+    final cmd = BridgeCommand.fromJson(
+      jsonDecode(data as String) as Map<String, dynamic>,
+    );
+    if (cmd == null) return;
+
+    final requested = cmd is DeviceCommand ? cmd.targetSerial : cmd.serial;
+    if (requested != null && !DeviceSession.isValidSerial(requested)) {
+      _log('[bridge] Command rejected: invalid serial format "$requested"');
+      return;
+    }
+
+    switch (cmd) {
+      case HelloCommand(:final protocolVersion):
+        if (protocolVersion != kProtocolVersion) {
+          _log(
+            '[bridge] Client version mismatch: client=$protocolVersion, server=$kProtocolVersion',
+          );
+        }
+        _broadcastStatus();
+        return;
+
+      case DeviceCommand(:final targetSerial):
+        _selectedDevice = targetSerial;
+        final active = _activeSerial();
+        if (active != null) {
+          final session = _getOrCreateSession(active);
+          if (session.status != 'connected') await session.startLogcat();
+          _broadcast(HistoryMessage(session.history, serial: active));
+        }
+        _broadcastStatus();
+        return;
+
+      // Everything else acts on one device.
+      case FilterCommand():
+      case ClearCommand():
+      case RestartCommand():
+      case ScrcpyCommand():
+      case InputCommand():
+        break;
+    }
+
+    final serial = requested ?? _activeSerial();
+    if (serial == null) {
+      if (cmd is ClearCommand) _broadcast(const ClearMessage());
+      if (cmd is FilterCommand) _broadcastStatus();
+      return;
+    }
+    // Without this check a session would be created (and adb spawned) for
+    // whatever serial the client names.
+    if (!_isKnownDevice(serial)) {
+      _log(
+        '[bridge] ${cmd.runtimeType} rejected: "$serial" is not a connected, '
+        'authorized device',
+      );
+      return;
+    }
+    final session = _getOrCreateSession(serial);
+
+    switch (cmd) {
+      case FilterCommand(:final package, :final packages):
+        if (packages != null) {
+          session.watchPackages(client, packages);
+        } else {
+          session.setPackageFilter(package, owner: client);
+        }
+        await session.resolvePid();
+        _broadcastStatus();
+
+      case ClearCommand():
+        await session.clear();
+        _broadcast(ClearMessage(serial: serial));
+
+      case RestartCommand():
+        await session.startLogcat();
+
+      case ScrcpyCommand():
+        await session.launchScrcpy();
+
+      case InputCommand():
+        if (cmd.isComplete && !await session.sendInput(cmd)) {
+          _log('[bridge] input "${cmd.action}" failed on $serial');
+        }
+
+      case HelloCommand():
+      case DeviceCommand():
+        break; // handled above
+    }
+  }
+
+  StatusMessage _statusMessage() {
     final active = _activeSerial();
     final activeSession = active != null ? _sessions[active] : null;
 
-    return {
-      'type': 'status',
-      'protocolVersion': kProtocolVersion,
-      'status': activeSession?.status ?? _statusText,
-      'package': activeSession?.packageFilter,
-      'pid': activeSession?.appPid,
-      'devices': devices.map((d) => d.toJson()).toList(),
-      'device': active,
-      if (active != null) 'serial': active,
-      'isRecording': activeSession?.isRecording ?? false,
-    };
+    return StatusMessage(
+      status: activeSession?.status ?? _statusText,
+      package: activeSession?.packageFilter,
+      pid: activeSession?.appPid,
+      packagePids: {
+        for (final session in _sessions.values)
+          if (session.packagePids.isNotEmpty)
+            session.serial: session.packagePids,
+      },
+      devices: [for (final d in devices) d.toDeviceInfo()],
+      activeDevice: active,
+      serial: active,
+      isRecording: activeSession?.isRecording ?? false,
+      recordings: [
+        for (final session in _sessions.values)
+          if (session.recordingState != RecordingState.idle)
+            session.recordingInfo,
+      ],
+      adb: _adbStatus,
+    );
   }
 
   void _broadcastStatus() => _broadcast(_statusMessage());
 
-  void _broadcast(Map<String, dynamic> msg) {
+  void _broadcast(BridgeMessage msg) {
     if (_clients.isEmpty) return;
-    final encoded = jsonEncode(msg);
+    final encoded = jsonEncode(msg.toJson());
     for (final c in _clients.toList()) {
       try {
         c.add(encoded);
       } catch (_) {
-        _clients.remove(c);
+        _dropClient(c);
       }
     }
   }
@@ -754,6 +876,22 @@ class LogcatBridgeServer {
     if (serial == null) return;
 
     final session = _getOrCreateSession(serial);
+    if (session.isRecordingBusy) {
+      req.response
+        ..statusCode = HttpStatus.conflict
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'status': 'error',
+            'message':
+                session.recordingState == RecordingState.finished
+                    ? 'A finished recording on $serial has not been saved yet'
+                    : 'Device $serial is already recording',
+          }),
+        );
+      await req.response.close();
+      return;
+    }
     final bitRate =
         int.tryParse(req.uri.queryParameters['bitRate'] ?? '') ?? 6000000;
     final started = await session.startRecording(bitRate: bitRate);
@@ -772,13 +910,13 @@ class LogcatBridgeServer {
       req.response.write(
         jsonEncode({
           'status': 'error',
-          'message': session.recordingStartError ??
+          'message':
+              session.recordingStartError ??
               'Recording could not start. Check that the device is connected and screenrecord is available.',
         }),
       );
     }
     await req.response.close();
-    _broadcastStatus();
   }
 
   Future<void> _handleRecordStop(HttpRequest req) async {
@@ -786,7 +924,7 @@ class LogcatBridgeServer {
     if (serial == null) return;
 
     final session = _sessions[serial];
-    if (session == null || !session.isRecording) {
+    if (session == null || !session.isRecordingBusy) {
       req.response
         ..statusCode = HttpStatus.badRequest
         ..write('No active recording session for device $serial');
@@ -809,7 +947,6 @@ class LogcatBridgeServer {
       req.response.write('Failed to pull or finalize MP4 recording');
     }
     await req.response.close();
-    _broadcastStatus();
   }
 
   Future<void> _handleScrcpyLaunch(HttpRequest req) async {
@@ -863,105 +1000,50 @@ class LogcatBridgeServer {
     await req.response.close();
   }
 
-  /// Runs [_handleInput] outside the accept loop. An exception here must
-  /// answer this one request, not escape and end up in the loop's catch-all,
-  /// which treats any error as "server closed" and stops serving.
-  Future<void> _handleInputSafely(HttpRequest req) async {
-    try {
-      await _handleInput(req);
-    } catch (e) {
-      _log('[bridge] /api/input failed: $e');
-      try {
-        req.response.statusCode = HttpStatus.internalServerError;
-        await req.response.close();
-      } catch (_) {}
-    }
-  }
-
   Future<void> _handleInput(HttpRequest req) async {
-    Map<String, dynamic> data = {};
-    if (req.method == 'POST') {
-      try {
-        final content = await utf8.decoder.bind(req).join();
-        if (content.isNotEmpty) {
-          data = jsonDecode(content) as Map<String, dynamic>;
-        }
-      } catch (_) {}
+    // Read to the end even when too large, so the client gets the response, but
+    // keep nothing beyond the limit.
+    final body = BytesBuilder(copy: false);
+    var length = 0;
+    await for (final chunk in req) {
+      length += chunk.length;
+      if (length <= kMaxInputBodyBytes) body.add(chunk);
+    }
+    if (length > kMaxInputBodyBytes) {
+      return _respondText(
+        req,
+        HttpStatus.requestEntityTooLarge,
+        'Request body exceeds $kMaxInputBodyBytes bytes',
+      );
     }
 
-    final serial = await _resolveSerial(
-      req,
-      explicitSerial: data['serial']?.toString(),
-    );
+    Map<String, dynamic> data = {};
+    try {
+      final content = utf8.decode(body.takeBytes());
+      if (content.isNotEmpty) {
+        data = jsonDecode(content) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+
+    // A value in the body wins over the same parameter in the query.
+    data.removeWhere((_, value) => value == null);
+    final input = InputCommand.fromJson({...req.uri.queryParameters, ...data});
+
+    final serial = await _resolveSerial(req, explicitSerial: input.serial);
     if (serial == null) return;
 
-    final session = _getOrCreateSession(serial);
-    final action =
-        data['action']?.toString() ?? req.uri.queryParameters['action'];
-    bool success = false;
-    // True once a command was actually dispatched to the device (as opposed to
-    // the request being rejected for missing/invalid parameters).
-    bool attempted = false;
-
-    switch (action) {
-      case 'tap':
-        final x =
-            (data['x'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['x'] ?? '');
-        final y =
-            (data['y'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['y'] ?? '');
-        if (x != null && y != null) {
-          attempted = true;
-          success = await session.sendInputTap(x, y);
-        }
-        break;
-      case 'swipe':
-        final x1 =
-            (data['x1'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['x1'] ?? '');
-        final y1 =
-            (data['y1'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['y1'] ?? '');
-        final x2 =
-            (data['x2'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['x2'] ?? '');
-        final y2 =
-            (data['y2'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['y2'] ?? '');
-        final duration =
-            (data['durationMs'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['durationMs'] ?? '') ??
-            300;
-        if (x1 != null && y1 != null && x2 != null && y2 != null) {
-          attempted = true;
-          success = await session.sendInputSwipe(x1, y1, x2, y2, duration);
-        }
-        break;
-      case 'key':
-        final keyCode =
-            (data['keyCode'] as num?)?.toInt() ??
-            int.tryParse(req.uri.queryParameters['keyCode'] ?? '');
-        if (keyCode != null) {
-          attempted = true;
-          success = await session.sendInputKey(keyCode);
-        }
-        break;
-      case 'text':
-        final text =
-            data['text']?.toString() ?? req.uri.queryParameters['text'];
-        if (text != null) {
-          attempted = true;
-          success = await session.sendInputText(text);
-        }
-        break;
-      default:
-        req.response
-          ..statusCode = HttpStatus.badRequest
-          ..write('Invalid or missing input action: $action');
-        await req.response.close();
-        return;
+    final action = input.action;
+    if (!input.isKnownAction) {
+      return _respondText(
+        req,
+        HttpStatus.badRequest,
+        'Invalid or missing input action: $action',
+      );
     }
+
+    final attempted = input.isComplete;
+    final success =
+        attempted && await _getOrCreateSession(serial).sendInput(input);
 
     // Only report ok when the command ran and exited 0 on the device. A
     // failure is a failure at the HTTP level too, not a 200 with an error body.

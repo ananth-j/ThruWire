@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 import '../../logcat/logcat_controller.dart';
-import '../models/device_info.dart';
+import '../../../protocol/models/device_info.dart';
 
 /// Horizontal tab strip for switching between connected Android devices (Phase 5.1).
 class DeviceTabBar extends StatelessWidget {

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 
 /// Per-tab vertical action toolbar placed inside each Logcat tab pane
 /// (clear, pause, scroll, wrap, columns, presets, export, restart).

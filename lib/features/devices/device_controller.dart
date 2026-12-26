@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/utils/ring_buffer_list.dart';
-import '../logcat/models/log_entry.dart';
+import '../../protocol/models/log_entry.dart';
 import '../logcat/models/noise_filter.dart';
-import 'models/device_info.dart';
+import '../../protocol/models/device_info.dart';
 
 /// View display modes for multi-device workflows.
 enum DeviceViewMode { singleOrTabs, grid }
@@ -33,9 +33,9 @@ class DeviceController extends ChangeNotifier {
   DeviceController({
     List<DeviceInfo> initialDevices = const [],
     String? initialActiveDevice,
-  })  : _devices = initialDevices,
-        _activeDevice = initialActiveDevice,
-        _pickedDevice = initialActiveDevice;
+  }) : _devices = initialDevices,
+       _activeDevice = initialActiveDevice,
+       _pickedDevice = initialActiveDevice;
 
   List<DeviceInfo> _devices = const [];
   String? _activeDevice;
@@ -63,8 +63,11 @@ class DeviceController extends ChangeNotifier {
     final prevPicked = _pickedDevice;
 
     _devices = devices;
-    if (_activeDevice == null || !_devices.any((d) => d.serial == _activeDevice)) {
-      _activeDevice = serverActiveDevice ?? (_devices.isNotEmpty ? _devices.first.serial : null);
+    if (_activeDevice == null ||
+        !_devices.any((d) => d.serial == _activeDevice)) {
+      _activeDevice =
+          serverActiveDevice ??
+          (_devices.isNotEmpty ? _devices.first.serial : null);
       _pickedDevice = _activeDevice;
     }
     final activeSerials = _devices.map((d) => d.serial).toSet();
@@ -96,9 +99,10 @@ class DeviceController extends ChangeNotifier {
 
   /// Toggles between single/tabs view and matrix grid view.
   void toggleViewMode() {
-    _viewMode = _viewMode == DeviceViewMode.singleOrTabs
-        ? DeviceViewMode.grid
-        : DeviceViewMode.singleOrTabs;
+    _viewMode =
+        _viewMode == DeviceViewMode.singleOrTabs
+            ? DeviceViewMode.grid
+            : DeviceViewMode.singleOrTabs;
     notifyListeners();
   }
 
@@ -109,6 +113,22 @@ class DeviceController extends ChangeNotifier {
       tab.packagePids[packageName] = pid;
     }
     tab.appPid = pid;
+  }
+
+  /// Replaces the known package PIDs of every device with [pids].
+  /// Returns whether anything changed.
+  bool setPackagePids(Map<String, Map<String, int?>> pids) {
+    var changed = false;
+    for (final serial in {..._tabStates.keys, ...pids.keys}) {
+      final next = pids[serial] ?? const <String, int?>{};
+      final known = getOrCreateTab(serial).packagePids;
+      if (mapEquals(known, next)) continue;
+      known
+        ..clear()
+        ..addAll(next);
+      changed = true;
+    }
+    return changed;
   }
 
   /// Applies device selection from dropdown or UI picker.

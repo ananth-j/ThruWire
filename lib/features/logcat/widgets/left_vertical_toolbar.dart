@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
 
 AppThemeChoice _nextThemeChoice(AppThemeChoice choice) => switch (choice) {
   AppThemeChoice.system => AppThemeChoice.androidStudio,
@@ -45,12 +45,9 @@ class LeftVerticalToolbar extends StatelessWidget {
     required this.onConfigureColumns,
     required this.onThemeChoice,
     this.onScreenshot,
-    this.onToggleRecord,
     this.onToggleMirror,
-    this.isRecording = false,
     this.isTakingScreenshot = false,
     this.isMirrorOpen = false,
-    this.recordingDuration = Duration.zero,
   });
 
   final bool paused;
@@ -68,12 +65,9 @@ class LeftVerticalToolbar extends StatelessWidget {
   final VoidCallback onConfigureColumns;
   final ValueChanged<AppThemeChoice> onThemeChoice;
   final VoidCallback? onScreenshot;
-  final VoidCallback? onToggleRecord;
   final VoidCallback? onToggleMirror;
-  final bool isRecording;
   final bool isTakingScreenshot;
   final bool isMirrorOpen;
-  final Duration recordingDuration;
 
   @override
   Widget build(BuildContext context) {
@@ -187,12 +181,6 @@ class LeftVerticalToolbar extends StatelessWidget {
             const SizedBox(height: 4),
           ],
 
-          // Screen Record (Phase 3)
-          if (onToggleRecord != null) ...[
-            _recordButton(palette),
-            const SizedBox(height: 4),
-          ],
-
           // Screen Mirror (Phase 4)
           if (onToggleMirror != null) ...[
             _toolButton(
@@ -249,49 +237,6 @@ class LeftVerticalToolbar extends StatelessWidget {
             ),
           ),
           onPressed: onTap,
-        ),
-      ),
-    );
-  }
-
-  Widget _recordButton(AppPalette palette) {
-    final minutes = recordingDuration.inMinutes.toString().padLeft(2, '0');
-    final seconds = (recordingDuration.inSeconds % 60).toString().padLeft(
-      2,
-      '0',
-    );
-    final isWarning = recordingDuration.inSeconds >= 160;
-    final tooltip =
-        isRecording
-            ? '● REC $minutes:$seconds${isWarning ? ' (Approaching 3m limit!)' : ' (Max 3m)'} — Click to Stop (Ctrl+Shift+R)'
-            : 'Record Screen (Ctrl+Shift+R)';
-
-    return Tooltip(
-      message: tooltip,
-      child: SizedBox(
-        width: 32,
-        height: 32,
-        child: IconButton(
-          padding: EdgeInsets.zero,
-          icon: Icon(
-            isRecording ? Icons.stop_circle : Icons.fiber_manual_record,
-            size: 16,
-            color: isRecording ? const Color(0xFFE53935) : palette.dim,
-          ),
-          style: IconButton.styleFrom(
-            backgroundColor:
-                isRecording
-                    ? const Color(0xFFE53935).withValues(alpha: 0.15)
-                    : Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4),
-              side: BorderSide(
-                color:
-                    isRecording ? const Color(0xFFE53935) : Colors.transparent,
-              ),
-            ),
-          ),
-          onPressed: onToggleRecord,
         ),
       ),
     );

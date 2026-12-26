@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
-import '../../devices/models/device_info.dart';
+import '../../../core/theme/palette.dart';
+import '../../../protocol/models/device_info.dart';
 
 /// Bottom status bar displaying connection state, active device, and line metrics.
 class LogcatStatusBar extends StatelessWidget {

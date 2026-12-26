@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../../../src/palette.dart';
+import '../../../core/theme/palette.dart';
+import '../../mirroring/capture_service.dart';
+import '../../mirroring/widgets/record_button.dart';
 
 AppThemeChoice _nextThemeChoice(AppThemeChoice choice) => switch (choice) {
   AppThemeChoice.system => AppThemeChoice.androidStudio,
@@ -36,10 +38,11 @@ class GlobalDeviceRail extends StatelessWidget {
     required this.onToggleRecord,
     required this.onToggleMirror,
     required this.onThemeChoice,
-    this.isRecording = false,
+    this.recording = RecordingStatus.idle,
+    this.deviceName,
+    this.alsoRecording = const [],
     this.isTakingScreenshot = false,
     this.isMirrorOpen = false,
-    this.recordingDuration = Duration.zero,
   });
 
   final AppThemeChoice themeChoice;
@@ -47,10 +50,15 @@ class GlobalDeviceRail extends StatelessWidget {
   final VoidCallback onToggleRecord;
   final VoidCallback onToggleMirror;
   final ValueChanged<AppThemeChoice> onThemeChoice;
-  final bool isRecording;
+
+  /// The recording of the selected device.
+  final RecordingStatus recording;
+  final String? deviceName;
+
+  /// Names of other devices being recorded.
+  final List<String> alsoRecording;
   final bool isTakingScreenshot;
   final bool isMirrorOpen;
-  final Duration recordingDuration;
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +80,12 @@ class GlobalDeviceRail extends StatelessWidget {
             palette: palette,
           ),
           const SizedBox(height: 4),
-          _recordButton(palette),
+          RecordButton(
+            status: recording,
+            deviceName: deviceName,
+            alsoRecording: alsoRecording,
+            onPressed: onToggleRecord,
+          ),
           const SizedBox(height: 4),
           _railButton(
             icon: Icons.screen_share_outlined,
@@ -123,49 +136,6 @@ class GlobalDeviceRail extends StatelessWidget {
             ),
           ),
           onPressed: onTap,
-        ),
-      ),
-    );
-  }
-
-  Widget _recordButton(AppPalette palette) {
-    final minutes = recordingDuration.inMinutes.toString().padLeft(2, '0');
-    final seconds = (recordingDuration.inSeconds % 60).toString().padLeft(
-      2,
-      '0',
-    );
-    final isWarning = recordingDuration.inSeconds >= 160;
-    final tooltip =
-        isRecording
-            ? '● REC $minutes:$seconds${isWarning ? ' (Approaching 3m limit!)' : ' (Max 3m)'} — Click to Stop (Ctrl+Shift+R)'
-            : 'Record Screen (Ctrl+Shift+R)';
-
-    return Tooltip(
-      message: tooltip,
-      child: SizedBox(
-        width: 32,
-        height: 32,
-        child: IconButton(
-          padding: EdgeInsets.zero,
-          icon: Icon(
-            isRecording ? Icons.stop_circle : Icons.fiber_manual_record,
-            size: 16,
-            color: isRecording ? const Color(0xFFE53935) : palette.dim,
-          ),
-          style: IconButton.styleFrom(
-            backgroundColor:
-                isRecording
-                    ? const Color(0xFFE53935).withValues(alpha: 0.15)
-                    : Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4),
-              side: BorderSide(
-                color:
-                    isRecording ? const Color(0xFFE53935) : Colors.transparent,
-              ),
-            ),
-          ),
-          onPressed: onToggleRecord,
         ),
       ),
     );
