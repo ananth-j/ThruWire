@@ -38,8 +38,8 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 | Platform | Will Run On | Architecture | Notes |
 |---|---|---|---|
 | **Windows** | Windows 10 (64-bit), Windows 11 (64-bit), Windows 11 on ARM *(emulated)* | `x86_64` | Distributed as an `.exe` bundle with VC++ runtime DLLs included — no separate redistributable install needed. |
-| **macOS** | *TBD (build targets macOS 10.15+; verify release build)* | `x86_64` / `arm64` *(Universal)* | *TBD — add verified runtime compatibility notes.* |
-| **Linux** | *TBD (verify tested distributions and library requirements)* | `x86_64` | *TBD — add verified runtime compatibility notes.* |
+| **macOS** | macOS 12+ *(repo targets 10.15+; Flutter 3.47.5+ migrates CI builds to 12.0)* | `x86_64` / `arm64` *(Universal)* | Ad-hoc signed, not notarized. Bundles `scrcpy-server` for in-app VideoToolbox mirroring. |
+| **Linux** | Modern 64-bit desktop Linux with GTK 3 & X11/Wayland *(glibc ≥ CI `ubuntu-latest`)* | `x86_64` | Relocatable bundle (`$ORIGIN/lib`). Keep `ThruWire`, `lib/`, and `data/` together. |
 
 ### Windows
 
@@ -60,11 +60,39 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 
 ### macOS
 
-> **TODO:** Verify the release build and fill in supported/unsupported macOS versions, architecture behavior (Apple Silicon / Intel), and any OS-specific notes. *(Current project config sets `MACOSX_DEPLOYMENT_TARGET = 10.15`.)*
+**Supported**
+- **macOS 12 (Monterey) or later** on Intel (`x86_64`) and Apple Silicon (`arm64`) Macs *(Universal app bundle)*.
+  - The project files currently set `MACOSX_DEPLOYMENT_TARGET = 10.15` (Catalina), but Flutter 3.47.5's `MacOSDeploymentTargetMigration` automatically bumps builds to **12.0** when built with the stable channel in CI. If built with an older Flutter version that keeps `10.15`, Catalina (10.15) and Big Sur (11) are also targeted.
+- In-app mirroring uses `VideoToolbox` with Metal-compatible buffers and bundles `scrcpy-server` (`v5.0.1`) inside `ThruWire.app` — no separate `scrcpy` install needed.
+- Runs unsandboxed (`com.apple.security.app-sandbox = false`) with outgoing network access enabled; downloaded tools (`adb`) go to `~/Library/Application Support/ThruWire/tools`.
+- Google's current `platform-tools` `adb` (`37.0.3`) requires macOS 11+; on a macOS 10.15 build, ThruWire falls back to downloading the `scrcpy` archive for a Catalina-compatible `adb`.
+
+**Not supported**
+- macOS 11 (Big Sur) and earlier when built with Flutter 3.47.5+ *(or macOS 10.14 Mojave and earlier under the checked-in `10.15` config)*.
+- 32-bit Macs.
+
+**Running the macOS release**
+- Unzip `thruwire-macos.zip` and move `ThruWire.app` into **Applications**.
+- The app is ad-hoc signed and not notarized by Apple, so Gatekeeper blocks the first launch — see [Opening the macOS app the first time](#opening-the-macos-app-the-first-time).
 
 ### Linux
 
-> **TODO:** Verify the release build and fill in tested distributions, minimum glibc/GTK versions, display server notes (X11/Wayland), and any unsupported architectures or environments.
+**Supported**
+- **64-bit (`x86_64`) desktop Linux** distributions with **GTK 3**, OpenGL, and a `glibc` version at least as new as the GitHub Actions `ubuntu-latest` runner that builds the release (for example, recent Ubuntu or Debian desktops).
+- Supports both **X11** and **Wayland** sessions (uses a GTK header bar on Wayland and GNOME Shell on X11, and a standard title bar on other X11 window managers).
+- No extra native plugin `.so` files are required (`path_provider_linux` and `shared_preferences_linux` are Dart-only). Downloaded tools (`adb`, `scrcpy`) go to `~/.local/share/ThruWire/tools`.
+- Auto-download for both `adb` and `scrcpy` is available on `x86_64`. On Ubuntu/Debian, install `android-sdk-platform-tools-common` (or equivalent udev rules) so USB devices are accessible.
+
+**Not supported (prebuilt release)**
+- 32-bit Linux (`x86` / `i686`).
+- ARM / ARM64 Linux (`aarch64` / `armv7`) — the release tarball is `x86_64`-only, and neither Google (`adb`) nor `scrcpy` publishes prebuilt Linux ARM binaries.
+- Headless environments without GTK 3 and an X11 or Wayland display server.
+- Non-`glibc` distributions (e.g., `musl`-based Alpine) or distributions with an older `glibc` than the `ubuntu-latest` build runner.
+
+**Running the Linux release**
+- Extract **all** files from `thruwire-linux-x64.tar.gz` and run `./ThruWire` from the extracted folder. The binary resolves libraries via `$ORIGIN/lib`, so `ThruWire`, `lib/`, and `data/` must stay together.
+
+> **Note:** Windows details were verified directly against the built `Release` binaries; macOS and Linux details are based on the repository's build configuration and CI workflow (`.github/workflows/release.yml`).
 
 ---
 
