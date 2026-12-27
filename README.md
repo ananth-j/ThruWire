@@ -25,11 +25,46 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 
 | Platform | Package | Architecture | Description |
 |---|---|---|---|
-| **Windows** | [`thruwire-windows-x64.zip`](https://github.com/ananth-j/ThruWire/releases/latest) | x86_64 | Portable Windows desktop app with embedded bridge & scrcpy window host |
+| **Windows** | [Windows `.exe` bundle](https://github.com/ananth-j/ThruWire/releases/latest) | x86_64 | Bundled Windows desktop app with embedded bridge & scrcpy window host |
 | **macOS** | [`thruwire-macos.zip`](https://github.com/ananth-j/ThruWire/releases/latest) | Universal (x86_64 / arm64) | macOS application bundle with background bridge manager |
 | **Linux** | [`thruwire-linux-x64.tar.gz`](https://github.com/ananth-j/ThruWire/releases/latest) | x86_64 | Linux GTK release bundle |
 
 👉 **[Download the Latest Release (v1.0.0)](https://github.com/ananth-j/ThruWire/releases/latest)**
+
+---
+
+## 💻 Supported Platforms
+
+| Platform | Will Run On | Architecture | Notes |
+|---|---|---|---|
+| **Windows** | Windows 10 (64-bit), Windows 11 (64-bit), Windows 11 on ARM *(emulated)* | `x86_64` | Distributed as an `.exe` bundle with VC++ runtime DLLs included — no separate redistributable install needed. |
+| **macOS** | *TBD (build targets macOS 10.15+; verify release build)* | `x86_64` / `arm64` *(Universal)* | *TBD — add verified runtime compatibility notes.* |
+| **Linux** | *TBD (verify tested distributions and library requirements)* | `x86_64` | *TBD — add verified runtime compatibility notes.* |
+
+### Windows
+
+**Supported**
+- Windows 10 (64-bit) and Windows 11 (64-bit) — standard desktop editions.
+- Windows 11 on ARM (via x64 emulation; not a native ARM64 build).
+- No Visual C++ Redistributable or admin privileges required; the MSVC runtime is bundled in the release folder and downloaded tools (`adb`, `scrcpy`) go to `%LOCALAPPDATA%\ThruWire\tools`.
+
+**Not supported**
+- 32-bit (x86) Windows.
+- Windows 7, Windows 8, and Windows 8.1 (the Flutter engine targets Windows 10+ and the Universal CRT is not bundled).
+- Windows 10 on ARM (x64 emulation requires Windows 11).
+- Stripped-down editions without the desktop/graphics stack (e.g., Windows Server Core).
+
+**Running the Windows release**
+- Download and run the Windows `.exe` bundle from [GitHub Releases](https://github.com/ananth-j/ThruWire/releases/latest). All required files (`ThruWire.exe`, `flutter_windows.dll`, VC++ runtime DLLs, and `data\`) must stay together inside the bundle.
+- The executable is currently unsigned, so Windows Defender SmartScreen may warn on first launch; click **More info** → **Run anyway**.
+
+### macOS
+
+> **TODO:** Verify the release build and fill in supported/unsupported macOS versions, architecture behavior (Apple Silicon / Intel), and any OS-specific notes. *(Current project config sets `MACOSX_DEPLOYMENT_TARGET = 10.15`.)*
+
+### Linux
+
+> **TODO:** Verify the release build and fill in tested distributions, minimum glibc/GTK versions, display server notes (X11/Wayland), and any unsupported architectures or environments.
 
 ---
 
