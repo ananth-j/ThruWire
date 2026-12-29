@@ -5,30 +5,94 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Platform(s) to build (manual runs upload artifacts only; no Release is published)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+
+permissions:
+  contents: read
 
 jobs:
+  prepare:
+    name: Prepare release matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and platform matrix
+        id: meta
+        env:
+          INPUT_PLATFORM: ${{ inputs.platform }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml | head -n1)"
+          fi
+          if [[ -z "$VERSION" ]]; then
+            echo "Could not resolve version" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $VERSION"
+
+          TARGET="all"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_PLATFORM" ]]; then
+            TARGET="$INPUT_PLATFORM"
+          fi
+
+          MATRIX="$(TARGET="$TARGET" python3 -c '
+          import json, os
+          all_targets = [
+              {
+                  "platform": "windows",
+                  "os": "windows-latest",
+                  "build_cmd": "flutter build windows --release",
+                  "artifact_dir": "build/windows/x64/runner/Release",
+                  "archive_name": "thruwire-windows-x64.zip",
+              },
+              {
+                  "platform": "macos",
+                  "os": "macos-latest",
+                  "build_cmd": "flutter build macos --release",
+                  "artifact_dir": "build/macos/Build/Products/Release",
+                  "archive_name": "thruwire-macos.zip",
+              },
+              {
+                  "platform": "linux",
+                  "os": "ubuntu-latest",
+                  "build_cmd": "flutter build linux --release",
+                  "artifact_dir": "build/linux/x64/release/bundle",
+                  "archive_name": "thruwire-linux-x64.tar.gz",
+              },
+          ]
+          target = os.environ["TARGET"]
+          selected = all_targets if target == "all" else [t for t in all_targets if t["platform"] == target]
+          print(json.dumps({"include": selected}))
+          ')"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "Matrix: $MATRIX"
+
   build_release:
     name: Build ${{ matrix.platform }}
+    needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            os: windows-latest
-            build_cmd: flutter build windows --release
-            artifact_dir: build/windows/x64/runner/Release
-            archive_name: thruwire-windows-x64.zip
-          - platform: macos
-            os: macos-latest
-            build_cmd: flutter build macos --release
-            artifact_dir: build/macos/Build/Products/Release
-            archive_name: thruwire-macos.zip
-          - platform: linux
-            os: ubuntu-latest
-            build_cmd: flutter build linux --release
-            artifact_dir: build/linux/x64/release/bundle
-            archive_name: thruwire-linux-x64.tar.gz
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -52,46 +116,108 @@ jobs:
       - name: Build release artifact
         run: ${{ matrix.build_cmd }}
 
-      - name: Package artifact (Windows)
+      - name: Package portable archive (Windows)
         if: matrix.platform == 'windows'
-        run: Compress-Archive -Path ${{ matrix.artifact_dir }}/* -DestinationPath ${{ matrix.archive_name }}
+        run: Compress-Archive -Path "${{ matrix.artifact_dir }}/*" -DestinationPath "${{ matrix.archive_name }}" -Force
+
+      - name: Install Inno Setup 7 (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          function Find-Iscc7 {
+            $candidates = @(
+              "C:\Program Files\Inno Setup 7\ISCC.exe",
+              "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+            )
+            foreach ($p in $candidates) {
+              if (Test-Path $p) { return $p }
+            }
+            return $null
+          }
+
+          $iscc = Find-Iscc7
+          if (-not $iscc) {
+            winget install --id JRSoftware.InnoSetup.7 --exact --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -ne 0) {
+              throw "winget failed to install JRSoftware.InnoSetup.7 (exit code $LASTEXITCODE)"
+            }
+            $iscc = Find-Iscc7
+          }
+
+          if (-not $iscc) {
+            throw "Inno Setup 7 ISCC.exe was not found after installation."
+          }
+
+          Write-Host "Using Inno Setup 7: $iscc"
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Windows installer (.exe)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          # Note: windows/installer/thruwire.iss sets VersionInfoVersion={#AppVersion}.0,
+          # so release tags should use numeric X.Y.Z format (e.g. v1.0.0).
+          & "$env:ISCC_PATH" "/DAppVersion=$env:APP_VERSION" "windows\installer\thruwire.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+          $installer = Get-Item "build\windows\installer\ThruWire-Setup-$env:APP_VERSION-x64.exe"
+          Copy-Item $installer.FullName -Destination "." -Force
+          "WINDOWS_INSTALLER=$($installer.Name)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Package artifact (macOS)
         if: matrix.platform == 'macos'
         run: |
-          cd ${{ matrix.artifact_dir }}
-          zip -r ../../../../${{ matrix.archive_name }} *.app
+          cd "${{ matrix.artifact_dir }}"
+          zip -ry "$GITHUB_WORKSPACE/${{ matrix.archive_name }}" *.app
 
       - name: Package artifact (Linux)
         if: matrix.platform == 'linux'
-        run: tar -czvf ${{ matrix.archive_name }} -C ${{ matrix.artifact_dir }} .
+        run: tar -czvf "${{ matrix.archive_name }}" -C "${{ matrix.artifact_dir }}" .
 
       - name: Upload build archive
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive_name }}
           path: ${{ matrix.archive_name }}
+          if-no-files-found: error
+
+      - name: Upload Windows installer
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.WINDOWS_INSTALLER }}
+          path: ${{ env.WINDOWS_INSTALLER }}
+          if-no-files-found: error
 
   publish_release:
     name: Publish GitHub Release
-    needs: build_release
+    needs: [prepare, build_release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           merge-multiple: true
 
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-artifacts
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release-artifacts/*
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
