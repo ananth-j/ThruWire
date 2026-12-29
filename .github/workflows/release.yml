@@ -250,10 +250,10 @@ jobs:
           Section: devel
           Priority: optional
           Architecture: amd64
-          Maintainer: Anantharaj Sekar (https://github.com/ananth-j/ThruWire)
+          Maintainer: Anantharaj Sekar (https://github.com/ananth-j/thruwire)
           Depends: libgtk-3-0 | libgtk-3-0t64, liblzma5
           Recommends: android-sdk-platform-tools-common
-          Homepage: https://github.com/ananth-j/ThruWire
+          Homepage: https://github.com/ananth-j/thruwire
           Description: Fast, lightweight Android logcat and device companion
            ThruWire is a performance-first Android companion and adb logcat desktop
            viewer built with Flutter and a lightweight Dart bridge server.

@@ -1,6 +1,6 @@
 # ThruWire 🐱
 
-[![Release](https://img.shields.io/github/v/release/ananth-j/ThruWire?color=02569B&label=Release)](https://github.com/ananth-j/ThruWire/releases)
+[![Release](https://img.shields.io/github/v/release/ananth-j/thruwire?color=02569B&label=Release)](https://github.com/ananth-j/thruwire/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Flutter](https://img.shields.io/badge/Flutter-3.29%2B-02569B?logo=flutter)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-3.7%2B-0175C2?logo=dart)](https://dart.dev)
@@ -21,15 +21,15 @@ Android device(s) ───adb───▶ ThruWire bridge (127.0.0.1:8080) ─�
 
 ## 📥 Download & Releases
 
-Pre-compiled standalone binaries for the latest release are available on [**GitHub Releases**](https://github.com/ananth-j/ThruWire/releases):
+Pre-compiled standalone binaries for the latest release are available on [**GitHub Releases**](https://github.com/ananth-j/thruwire/releases):
 
 | Platform | Package | Architecture | Description |
 |---|---|---|---|
-| **Windows** | [Windows `.exe` bundle](https://github.com/ananth-j/ThruWire/releases/latest) | x86_64 | Bundled Windows desktop app with embedded bridge & scrcpy window host |
-| **macOS** | [`thruwire-macos.zip`](https://github.com/ananth-j/ThruWire/releases/latest) | Universal (x86_64 / arm64) | macOS application bundle with background bridge manager |
-| **Linux** | [`thruwire-linux-x64.tar.gz`](https://github.com/ananth-j/ThruWire/releases/latest) | x86_64 | Linux GTK release bundle |
+| **Windows** | [Windows `.exe` bundle](https://github.com/ananth-j/thruwire/releases/latest) | x86_64 | Bundled Windows desktop app with embedded bridge & scrcpy window host |
+| **macOS** | [`thruwire-macos.zip`](https://github.com/ananth-j/thruwire/releases/latest) | Universal (x86_64 / arm64) | macOS application bundle with background bridge manager |
+| **Linux** | [`thruwire-linux-x64.tar.gz`](https://github.com/ananth-j/thruwire/releases/latest) | x86_64 | Linux GTK release bundle |
 
-👉 **[Download the Latest Release (v1.0.0)](https://github.com/ananth-j/ThruWire/releases/latest)**
+👉 **[Download the Latest Release (v1.0.0)](https://github.com/ananth-j/thruwire/releases/latest)**
 
 ---
 
@@ -55,7 +55,7 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 - Stripped-down editions without the desktop/graphics stack (e.g., Windows Server Core).
 
 **Running the Windows release**
-- Download and run the Windows `.exe` bundle from [GitHub Releases](https://github.com/ananth-j/ThruWire/releases/latest). All required files (`ThruWire.exe`, `flutter_windows.dll`, VC++ runtime DLLs, and `data\`) must stay together inside the bundle.
+- Download and run the Windows `.exe` bundle from [GitHub Releases](https://github.com/ananth-j/thruwire/releases/latest). All required files (`ThruWire.exe`, `flutter_windows.dll`, VC++ runtime DLLs, and `data\`) must stay together inside the bundle.
 - The executable is currently unsigned, so Windows Defender SmartScreen may warn on first launch; click **More info** → **Run anyway**.
 
 ### macOS
@@ -254,9 +254,9 @@ dart format --output=none --set-exit-if-changed .
 
 We welcome community contributions! Please review our [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before submitting pull requests.
 
-- **Found a bug?** Submit an issue on the [Issue Tracker](https://github.com/ananth-j/ThruWire/issues).
-- **Want to request a feature?** Start a discussion or open a [Feature Request](https://github.com/ananth-j/ThruWire/issues/new?template=feature_request.md).
-- **Ready to contribute code?** Fork the repository and open a [Pull Request](https://github.com/ananth-j/ThruWire/pulls).
+- **Found a bug?** Submit an issue on the [Issue Tracker](https://github.com/ananth-j/thruwire/issues).
+- **Want to request a feature?** Start a discussion or open a [Feature Request](https://github.com/ananth-j/thruwire/issues/new?template=feature_request.md).
+- **Ready to contribute code?** Fork the repository and open a [Pull Request](https://github.com/ananth-j/thruwire/pulls).
 
 ---
 

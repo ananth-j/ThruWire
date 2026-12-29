@@ -108,5 +108,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-09-01
 - Initial proof of concept logcat viewer with Dart bridge and WebSocket streaming.
 
-[1.0.0]: https://github.com/ananth-j/ThruWire/releases/tag/v1.0.0
-[0.1.0]: https://github.com/ananth-j/ThruWire/releases/tag/v0.1.0
+[1.0.0]: https://github.com/ananth-j/thruwire/releases/tag/v1.0.0
+[0.1.0]: https://github.com/ananth-j/thruwire/releases/tag/v0.1.0

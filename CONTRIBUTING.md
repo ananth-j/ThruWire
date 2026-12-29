@@ -20,7 +20,7 @@ To build and contribute to ThruWire, you need:
 
 ### Clone and initialize:
 ```bash
-git clone https://github.com/ananth-j/ThruWire.git
+git clone https://github.com/ananth-j/thruwire.git
 cd ThruWire
 flutter pub get
 ```

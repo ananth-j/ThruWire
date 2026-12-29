@@ -19,7 +19,7 @@
 
 #define MyAppName "ThruWire"
 #define MyAppPublisher "ThruWire"
-#define MyAppURL "https://github.com/ananth-j/ThruWire"
+#define MyAppURL "https://github.com/ananth-j/thruwire"
 #define MyAppExeName "ThruWire.exe"
 
 [Setup]
