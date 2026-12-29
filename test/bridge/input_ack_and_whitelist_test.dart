@@ -120,11 +120,9 @@ void main() {
 
       expect(results, everyElement(isTrue));
       expect(shells, hasLength(1), reason: 'the shell was never reset');
-      expect(
-        shells.single.commands,
-        [for (var i = 0; i < 8; i++) 'input tap $i $i'],
-        reason: 'executed in the order they were requested',
-      );
+      expect(shells.single.commands, [
+        for (var i = 0; i < 8; i++) 'input tap $i $i',
+      ], reason: 'executed in the order they were requested');
     });
 
     test('a hung command fails alone; commands behind it still run', () async {

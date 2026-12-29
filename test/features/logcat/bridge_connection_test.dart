@@ -121,11 +121,12 @@ void main() {
       final c = build(bridge: () async => at(port), attempts: attempts)..init();
 
       await waitFor(() => attempts.length >= 4, reason: 'four failed retries');
-      expect(
-        attempts.take(4),
-        [0, 1, 2, 3],
-        reason: 'each consecutive failure asks for a longer delay',
-      );
+      expect(attempts.take(4), [
+        0,
+        1,
+        2,
+        3,
+      ], reason: 'each consecutive failure asks for a longer delay');
       expect(c.connection, isNot('live'));
 
       // Bring a real bridge up on that very port: the next retry must connect.

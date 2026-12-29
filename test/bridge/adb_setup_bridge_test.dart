@@ -107,11 +107,9 @@ void main() {
     expect(server.adbStatus, AdbStatus.ready);
     await until(() => server.devices.isNotEmpty);
     expect(server.devices.single.serial, 'dev-1');
-    expect(
-      runner.calls.map((c) => c.executable).toSet(),
-      {FakeAdbInstaller.path},
-      reason: 'everything has to use the new adb',
-    );
+    expect(runner.calls.map((c) => c.executable).toSet(), {
+      FakeAdbInstaller.path,
+    }, reason: 'everything has to use the new adb');
   });
 
   test('needs POST and the acceptance of the terms', () async {

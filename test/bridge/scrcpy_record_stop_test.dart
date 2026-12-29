@@ -89,11 +89,10 @@ void main() {
 
       expect(bytes, mp4Bytes);
       expect(killCalls, hasLength(1));
-      expect(
-        killCalls.single.skipWhile((a) => a != 'kill').skip(1).toSet(),
-        {'111', '222'},
-        reason: 'must kill this recording\'s server only, not mirror 999',
-      );
+      expect(killCalls.single.skipWhile((a) => a != 'kill').skip(1).toSet(), {
+        '111',
+        '222',
+      }, reason: 'must kill this recording\'s server only, not mirror 999');
       expect(deviceServers, ['999']);
       expect(scrcpy.isKilled, isFalse, reason: 'a hard kill breaks the MP4');
       await session.dispose();

@@ -243,15 +243,16 @@ class LogcatBridgeServer {
             '($kAndroidSdkTermsUrl). Pass acceptLicense=true once they did.',
       }, status: HttpStatus.badRequest);
     }
+    final String path;
     try {
-      final path = await _installAdb();
-      return _respondJson(req, {'status': 'ok', 'path': path});
+      path = await _installAdb();
     } on ToolInstallException catch (e) {
       return _respondJson(req, {
         'status': 'error',
         'message': e.message,
       }, status: HttpStatus.internalServerError);
     }
+    return _respondJson(req, {'status': 'ok', 'path': path});
   }
 
   // ---------------------------------------------------------------- Requests
