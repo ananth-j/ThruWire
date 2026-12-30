@@ -25,9 +25,10 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 
 | Platform | Package | Architecture | Description |
 |---|---|---|---|
-| **Windows** | [Windows `.exe` bundle](https://github.com/ananth-j/thruwire/releases/latest) | x86_64 | Bundled Windows desktop app with embedded bridge & scrcpy window host |
-| **macOS** | [`thruwire-macos.zip`](https://github.com/ananth-j/thruwire/releases/latest) | Universal (x86_64 / arm64) | macOS application bundle with background bridge manager |
-| **Linux** | [`thruwire-linux-x64.tar.gz`](https://github.com/ananth-j/thruwire/releases/latest) | x86_64 | Linux GTK release bundle |
+| **Windows** | [`ThruWire-Setup-x64.exe`](https://github.com/ananth-j/thruwire/releases/latest/download/ThruWire-Setup-x64.exe) | x86_64 | Inno Setup installer with embedded bridge & VC++ runtime |
+| **macOS** | [`ThruWire-macos.dmg`](https://github.com/ananth-j/thruwire/releases/latest/download/ThruWire-macos.dmg) | Universal (x86_64 / arm64) | macOS disk image with `/Applications` drag shortcut & background bridge manager |
+| **Linux (`.deb`)** | [`thruwire_amd64.deb`](https://github.com/ananth-j/thruwire/releases/latest/download/thruwire_amd64.deb) | x86_64 | Debian/Ubuntu package |
+| **Linux (`.tar.gz`)** | [`thruwire-linux-x64.tar.gz`](https://github.com/ananth-j/thruwire/releases/latest/download/thruwire-linux-x64.tar.gz) | x86_64 | Portable Linux GTK release bundle |
 
 👉 **[Download the Latest Release (v1.0.0)](https://github.com/ananth-j/thruwire/releases/latest)**
 
@@ -55,7 +56,7 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 - Stripped-down editions without the desktop/graphics stack (e.g., Windows Server Core).
 
 **Running the Windows release**
-- Download and run the Windows `.exe` bundle from [GitHub Releases](https://github.com/ananth-j/thruwire/releases/latest). All required files (`ThruWire.exe`, `flutter_windows.dll`, VC++ runtime DLLs, and `data\`) must stay together inside the bundle.
+- Download and run [`ThruWire-Setup-x64.exe`](https://github.com/ananth-j/thruwire/releases/latest/download/ThruWire-Setup-x64.exe). It installs `ThruWire.exe`, `flutter_windows.dll`, VC++ runtime DLLs, and `data\` together (per-user by default, no admin privileges required).
 - The executable is currently unsigned, so Windows Defender SmartScreen may warn on first launch; click **More info** → **Run anyway**.
 
 ### macOS
@@ -72,7 +73,7 @@ Pre-compiled standalone binaries for the latest release are available on [**GitH
 - 32-bit Macs.
 
 **Running the macOS release**
-- Unzip `thruwire-macos.zip` and move `ThruWire.app` into **Applications**.
+- Open [`ThruWire-macos.dmg`](https://github.com/ananth-j/thruwire/releases/latest/download/ThruWire-macos.dmg) and drag `ThruWire.app` into **Applications**.
 - The app is ad-hoc signed and not notarized by Apple, so Gatekeeper blocks the first launch — see [Opening the macOS app the first time](#opening-the-macos-app-the-first-time).
 
 ### Linux

@@ -159,8 +159,9 @@ jobs:
             throw "ISCC failed with exit code $LASTEXITCODE"
           }
           $installer = Get-Item "build\windows\installer\ThruWire-Setup-$env:APP_VERSION-x64.exe"
-          Copy-Item $installer.FullName -Destination "." -Force
-          "WINDOWS_INSTALLER=$($installer.Name)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $assetName = "ThruWire-Setup-x64.exe"
+          Copy-Item $installer.FullName -Destination $assetName -Force
+          "WINDOWS_INSTALLER=$assetName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Upload Windows installer
         if: matrix.platform == 'windows'
@@ -174,7 +175,6 @@ jobs:
       - name: Verify and package artifact (macOS .dmg)
         if: matrix.platform == 'macos'
         env:
-          APP_VERSION: ${{ needs.prepare.outputs.version }}
           ARTIFACT_DIR: ${{ matrix.artifact_dir }}
         run: |
           APP_PATH="${ARTIFACT_DIR}/ThruWire.app"
@@ -183,7 +183,7 @@ jobs:
           echo "Verifying code signature:"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-          DMG_NAME="ThruWire-${APP_VERSION}-macos.dmg"
+          DMG_NAME="ThruWire-macos.dmg"
           rm -rf dmg-staging "$DMG_NAME"
           mkdir -p dmg-staging
           ditto "$APP_PATH" dmg-staging/ThruWire.app
@@ -213,7 +213,7 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
           ARTIFACT_DIR: ${{ matrix.artifact_dir }}
         run: |
-          DEB_NAME="thruwire_${APP_VERSION}_amd64.deb"
+          DEB_NAME="thruwire_amd64.deb"
           DEB_DIR="deb-staging"
           rm -rf "$DEB_DIR" "$DEB_NAME"
 
