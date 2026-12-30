@@ -62,14 +62,35 @@ bool FlutterWindow::OnCreate() {
           }
           const auto title = std::get<std::string>(it->second);
           const auto wide_title = std::wstring(title.begin(), title.end());
-          HWND target = FindWindowW(nullptr, wide_title.c_str());
+          const auto existing_it = scrcpy_windows_.find(wide_title);
+          const bool already_attached =
+              existing_it != scrcpy_windows_.end() &&
+              IsWindow(existing_it->second);
+          HWND target = already_attached ? existing_it->second : nullptr;
+          if (!target) {
+            if (existing_it != scrcpy_windows_.end()) {
+              scrcpy_windows_.erase(existing_it);
+            }
+            // FindWindowW only matches top-level windows, so it is only used
+            // until the scrcpy window is reparented into this Flutter view.
+            target = FindWindowW(nullptr, wide_title.c_str());
+          }
           if (!target) {
             result->Success(flutter::EncodableValue(false));
             return;
           }
-          if (scrcpy_windows_[wide_title] != target) {
+          if (!already_attached) {
+            const HWND parent = flutter_controller_->view()->GetNativeWindow();
+            SetLastError(0);
+            const HWND previous_parent = SetParent(target, parent);
+            const DWORD err = GetLastError();
+            if (!previous_parent && err != 0) {
+              result->Error("set_parent_failed",
+                            "Failed to embed scrcpy window (error " +
+                                std::to_string(err) + ")");
+              return;
+            }
             scrcpy_windows_[wide_title] = target;
-            SetParent(target, flutter_controller_->view()->GetNativeWindow());
             const LONG_PTR style = GetWindowLongPtrW(target, GWL_STYLE);
             SetWindowLongPtrW(target, GWL_STYLE,
                               (style | WS_CHILD) &
