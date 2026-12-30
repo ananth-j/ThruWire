@@ -28,7 +28,12 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  const HWND flutter_view = flutter_controller_->view()->GetNativeWindow();
+  // Exclude embedded child windows (e.g. scrcpy) when Flutter repaints so the
+  // mirror pane background does not paint over the native video surface.
+  const LONG_PTR view_style = GetWindowLongPtrW(flutter_view, GWL_STYLE);
+  SetWindowLongPtrW(flutter_view, GWL_STYLE, view_style | WS_CLIPCHILDREN);
+  SetChildContent(flutter_view);
 
   scrcpy_channel_ = std::make_unique<
       flutter::MethodChannel<flutter::EncodableValue>>(
@@ -80,21 +85,39 @@ bool FlutterWindow::OnCreate() {
             return;
           }
           if (!already_attached) {
+            // scrcpy creates its SDL window hidden at 0x0 and only shows it
+            // after the first video frame arrives. Wait until it is visible
+            // and sized so we don't reparent an uninitialized surface.
+            RECT target_rect{};
+            if (!IsWindowVisible(target) ||
+                !GetClientRect(target, &target_rect) ||
+                target_rect.right <= target_rect.left ||
+                target_rect.bottom <= target_rect.top) {
+              result->Success(flutter::EncodableValue(false));
+              return;
+            }
             const HWND parent = flutter_controller_->view()->GetNativeWindow();
+            const LONG_PTR original_style =
+                GetWindowLongPtrW(target, GWL_STYLE);
+            // Update window styles before SetParent per Win32 guidelines.
+            SetWindowLongPtrW(
+                target, GWL_STYLE,
+                (original_style | WS_CHILD | WS_CLIPSIBLINGS |
+                 WS_CLIPCHILDREN) &
+                    ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_BORDER |
+                      WS_DLGFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+                      WS_SYSMENU));
             SetLastError(0);
             const HWND previous_parent = SetParent(target, parent);
             const DWORD err = GetLastError();
             if (!previous_parent && err != 0) {
+              SetWindowLongPtrW(target, GWL_STYLE, original_style);
               result->Error("set_parent_failed",
                             "Failed to embed scrcpy window (error " +
                                 std::to_string(err) + ")");
               return;
             }
             scrcpy_windows_[wide_title] = target;
-            const LONG_PTR style = GetWindowLongPtrW(target, GWL_STYLE);
-            SetWindowLongPtrW(target, GWL_STYLE,
-                              (style | WS_CHILD) &
-                                  ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME));
           }
           const int x = get_number("x");
           const int y = get_number("y");
@@ -102,6 +125,10 @@ bool FlutterWindow::OnCreate() {
           const int height = get_number("height");
           SetWindowPos(target, HWND_TOP, x, y, width, height,
                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+          if (!already_attached) {
+            RedrawWindow(target, nullptr, nullptr,
+                         RDW_INVALIDATE | RDW_ALLCHILDREN);
+          }
           result->Success(flutter::EncodableValue(true));
           return;
         }

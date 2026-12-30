@@ -64,14 +64,14 @@ void main() {
 
     await pumpMirror(tester);
 
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(attachCalls, hasLength(1));
     expect(attachCalls.last['title'], 'ThruWire mirror - dev-1');
 
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(attachCalls, hasLength(2));
 
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(attachCalls, hasLength(3));
 
     // Once attached succeeds, identical bounds should not call attach again.
@@ -89,7 +89,7 @@ void main() {
     // Height is 600; 9/19.5 aspect ratio wants ~277 logical px width, so
     // 200 and 260 are both width-constrained.
     await pumpMirror(tester, width: 200);
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(attachCalls, hasLength(1));
     final firstWidth = attachCalls.last['width'] as int;
 
@@ -128,11 +128,11 @@ void main() {
         });
 
     await pumpMirror(tester);
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(calls, 1);
     expect(controller.errorMessage.value, contains('Access denied'));
 
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(calls, 2);
 
     // Cached now that attach returned true.
@@ -161,7 +161,7 @@ void main() {
     controller.isScrcpyEmbedded.value = true;
 
     await pumpMirror(tester);
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(attachCalls, hasLength(1));
 
     controller.isScrcpyEmbedded.value = false;

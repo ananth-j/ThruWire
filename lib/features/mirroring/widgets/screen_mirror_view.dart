@@ -23,6 +23,8 @@ class ScreenMirrorView extends StatefulWidget {
 
 class _ScreenMirrorViewState extends State<ScreenMirrorView> {
   static const _embedChannel = MethodChannel('ThruWire/scrcpy_embed');
+  static const _attachRetryInterval = Duration(milliseconds: 50);
+  static const _boundsSyncInterval = Duration(milliseconds: 250);
   final GlobalKey _canvasKey = GlobalKey();
   Timer? _embedTimer;
   bool _syncingEmbedBounds = false;
@@ -35,8 +37,14 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
   @override
   void initState() {
     super.initState();
-    _embedTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      _syncScrcpyBounds();
+    _scheduleNextSync(_attachRetryInterval);
+  }
+
+  void _scheduleNextSync(Duration delay) {
+    _embedTimer?.cancel();
+    if (!mounted) return;
+    _embedTimer = Timer(delay, () {
+      unawaited(_syncScrcpyBounds());
     });
   }
 
@@ -44,13 +52,17 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
     final controller = widget.controller;
     if (!controller.isScrcpyEmbedded.value) {
       _lastAttachedSerial = null;
+      _scheduleNextSync(_boundsSyncInterval);
       return;
     }
     if (_syncingEmbedBounds) return;
 
     final box = _canvasKey.currentContext?.findRenderObject() as RenderBox?;
     final serial = controller.activeSerial;
-    if (box == null || !box.hasSize || serial == null) return;
+    if (box == null || !box.hasSize || serial == null) {
+      _scheduleNextSync(_attachRetryInterval);
+      return;
+    }
 
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final origin = box.localToGlobal(Offset.zero);
@@ -64,6 +76,7 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
         _lastY == y &&
         _lastW == w &&
         _lastH == h) {
+      _scheduleNextSync(_boundsSyncInterval);
       return;
     }
 
@@ -101,6 +114,11 @@ class _ScreenMirrorViewState extends State<ScreenMirrorView> {
       controller.isScrcpyEmbedded.value = false;
     } finally {
       _syncingEmbedBounds = false;
+      final isWaitingToAttach =
+          controller.isScrcpyEmbedded.value && _lastAttachedSerial == null;
+      _scheduleNextSync(
+        isWaitingToAttach ? _attachRetryInterval : _boundsSyncInterval,
+      );
     }
   }
 
