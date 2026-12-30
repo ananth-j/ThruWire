@@ -50,7 +50,7 @@ Upon connecting to `/ws`, the bridge server immediately emits:
 {
   "type": "handshake",
   "protocolVersion": 1,
-  "serverVersion": "1.0.0"
+  "serverVersion": "1.0.1"
 }
 ```
 

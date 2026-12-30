@@ -10,7 +10,7 @@
 ;   ISCC.exe /DAppVersion=1.2.3 windows\installer\thruwire.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 #ifndef BuildDir

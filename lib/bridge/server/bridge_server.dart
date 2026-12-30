@@ -17,7 +17,7 @@ import 'runners/scrcpy_resolver.dart';
 import 'runners/tool_download.dart';
 
 /// Version reported in the WebSocket handshake and by `GET /api/health`.
-const String kServerVersion = '1.0.0';
+const String kServerVersion = '1.0.1';
 
 /// Identifies a ThruWire bridge in `GET /api/health`, so clients can tell it
 /// apart from any other program that happens to hold the same port.

@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.1] - 2026-12-30
+
+### Fixed
+- **Windows embedded screen mirroring**:
+  - Fixed `ScreenMirrorView` caching attach bounds even when `ThruWire/scrcpy_embed` returned `false` (before `scrcpy` finished opening its window), which left `scrcpy` running in a separate window.
+  - Reused tracked `HWND` handles in `scrcpy_windows_` before falling back to `FindWindowW` so resizing or moving the mirror pane continues to update the already-reparented child window, and cleaned up stale handles if a window is closed.
+  - Fixed the black mirror pane on first launch by waiting until the `scrcpy` window is visible and has a non-zero client rect before reparenting, updating window styles (adding `WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN` and stripping top-level frame flags) before `SetParent` with rollback and error reporting on failure, adding `WS_CLIPCHILDREN` to `FLUTTERVIEW`, and requesting an asynchronous redraw on initial attach.
+  - Switched `ScreenMirrorView` to a self-rescheduling timer (50 ms while waiting to attach, 250 ms once attached) for faster embedding with low steady-state overhead.
+  - Guarded post-`await` embed state updates with `mounted` checks and separated embed-mode reset from in-flight sync gating.
+
+### Added
+- Widget tests for `ScreenMirrorView` covering retry-until-attached caching, pane resize and serial switching, `PlatformException` recovery, `MissingPluginException` fallback, and cache reset when embedding is turned off.
+
+---
+
 ## [1.0.0] - 2026-12-29
 
 First public release of **ThruWire** for Windows, macOS, and Linux.
@@ -65,5 +80,6 @@ First public release of **ThruWire** for Windows, macOS, and Linux.
 ## [0.1.0] - 2026-09-01
 - Initial proof of concept logcat viewer with Dart bridge and WebSocket streaming.
 
+[1.0.1]: https://github.com/ananth-j/thruwire/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ananth-j/thruwire/releases/tag/v1.0.0
 [0.1.0]: https://github.com/ananth-j/thruwire/releases/tag/v0.1.0
